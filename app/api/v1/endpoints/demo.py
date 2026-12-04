@@ -14,7 +14,6 @@ TABLES_TO_TRUNCATE = [
     "notifications",
     "attendance_records",
     "attendance_sessions",
-    "graduation_candidates",
     "graduation_submissions",
     "student_import_rows",
     "student_imports",
