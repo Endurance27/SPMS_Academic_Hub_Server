@@ -3240,7 +3240,7 @@ Prefix: `/api/v1/graduation`
 
 ### POST `/api/v1/graduation/submissions`
 
-Create graduation submission (upload CSV of candidates).
+Create a graduation file record. The upload is stored unchanged and is not parsed into student records.
 
 - **Permission:** `graduation.submit`
 - **Content-Type:** `multipart/form-data`
@@ -3248,7 +3248,9 @@ Create graduation submission (upload CSV of candidates).
 
 | Field              | Type              | Required |
 | ------------------ | ----------------- | -------- |
-| `file`             | UploadFile (.csv) | Yes      |
+| `file`             | UploadFile        | Yes      |
+| `year_group`       | string            | Yes      |
+| `department_id`    | UUID?             | No*      |
 | `student_category` | string            | Yes      |
 | `academic_year`    | string            | Yes      |
 | `programme_id`     | UUID?             | No       |
@@ -3265,17 +3267,20 @@ Create graduation submission (upload CSV of candidates).
 | `programme_id`     | UUID?            |
 | `programme_text`   | string?          |
 | `student_category` | string           |
+| `year_group`       | string           |
 | `academic_year`    | string           |
 | `declared_count`   | int              |
 | `filename`         | string           |
-| `file_url`         | string?          |
-| `row_count`        | int?             |
+| `content_type`     | string?          |
+| `file_size`        | int?              |
 | `status`           | GraduationStatus |
 | `review_comment`   | string?          |
 | `reviewed_by_id`   | UUID?            |
 | `reviewed_at`      | datetime?        |
 | `created_by_id`    | UUID             |
 | `created_at`       | datetime         |
+
+*Required for users without a department context; department users are always scoped to their own department.
 
 - **Status:** 201 Created
 
@@ -3290,9 +3295,13 @@ List graduation submissions.
 
 | Param       | Type    | Default      |
 | ----------- | ------- | ------------ |
-| `status`    | string? | null         |
-| `page`      | int     | 1            |
-| `page_size` | int     | 25 (max 100) |
+| `status`          | string? | null         |
+| `department_id`   | UUID?   | null         |
+| `year_group`      | string? | null         |
+| `academic_year`   | string? | null         |
+| `student_category`| string? | null         |
+| `page`            | int     | 1            |
+| `page_size`       | int     | 25 (max 100) |
 
 - **Response** (`GraduationListResponse`):
 
@@ -3305,48 +3314,17 @@ List graduation submissions.
 
 ### GET `/api/v1/graduation/submissions/{submission_id}`
 
-Get submission details with candidates.
+Get graduation file metadata.
 
 - **Permission:** `graduation.view`
 - **Path Parameters:** `submission_id` (UUID)
-- **Response** (`GraduationSubmissionDetailResponse`):
+### GET `/api/v1/graduation/submissions/{submission_id}/file`
 
-Extends `GraduationSubmissionResponse` with:
+Download the original uploaded file.
 
-| Field        | Type                          |
-| ------------ | ----------------------------- |
-| `candidates` | GraduationCandidateResponse[] |
-
-`GraduationCandidateResponse`:
-
-| Field                 | Type     |
-| --------------------- | -------- |
-| `id`                  | UUID     |
-| `submission_id`       | UUID     |
-| `student_number`      | string   |
-| `name`                | string   |
-| `programme`           | string?  |
-| `student_id`          | UUID?    |
-| `academic_clearance`  | boolean? |
-| `financial_clearance` | boolean? |
-| `issues`              | string[] |
-
----
-
-### PATCH `/api/v1/graduation/candidates/{candidate_id}`
-
-Update graduation candidate clearance status.
-
-- **Permission:** `graduation.review`
-- **Path Parameters:** `candidate_id` (UUID)
-- **Request Body** (`GraduationCandidateUpdate`):
-
-| Field                 | Type     | Required |
-| --------------------- | -------- | -------- |
-| `academic_clearance`  | boolean? | No       |
-| `financial_clearance` | boolean? | No       |
-
-- **Response** (`GraduationCandidateResponse`)
+- **Permission:** `graduation.view`
+- **Path Parameters:** `submission_id` (UUID)
+- **Response:** Original file bytes with download filename
 
 ---
 
@@ -3368,15 +3346,6 @@ Return a graduation submission with comment.
 - **Path Parameters:** `submission_id` (UUID)
 - **Form Data:** `comment` (string, required)
 - **Response** (`GraduationSubmissionResponse`)
-
----
-
-### GET `/api/v1/graduation/export`
-
-Export graduation data as CSV.
-
-- **Permission:** `graduation.view`
-- **Response:** CSV file download
 
 ---
 
