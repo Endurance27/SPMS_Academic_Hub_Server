@@ -1,4 +1,5 @@
 import uuid
+from datetime import date as Date, datetime, timedelta, timezone
 from typing import Optional, List
 
 from sqlalchemy import select, and_, func
@@ -6,7 +7,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.attendance import AttendanceSession, AttendanceRecord, AttendanceStatus
 from app.models.user import UserRole
+from app.models.registration import CourseRegistration, RegistrationStatus
+from app.models.semester import Semester
 from app.repositories.base import BaseRepository
+
+
+def active_registrations():
+    return select(CourseRegistration).join(Semester).where(
+        Semester.is_active.is_(True), CourseRegistration.status == RegistrationStatus.REGISTERED
+    )
 
 
 class AttendanceRepository(BaseRepository[AttendanceSession]):
@@ -18,7 +27,7 @@ class AttendanceRepository(BaseRepository[AttendanceSession]):
         status: Optional[str],
         course_id: Optional[uuid.UUID],
         department_id: Optional[uuid.UUID],
-        date: Optional[str],
+        date: Optional[Date],
         user_role: UserRole,
         user_department_id: Optional[uuid.UUID],
         user_id: uuid.UUID,
@@ -38,10 +47,16 @@ class AttendanceRepository(BaseRepository[AttendanceSession]):
             query = query.where(AttendanceSession.course_id == course_id)
 
         if date:
-            query = query.where(AttendanceSession.date == date)
+            start = datetime.combine(date, datetime.min.time(), tzinfo=timezone.utc)
+            query = query.where(AttendanceSession.date >= start, AttendanceSession.date < start + timedelta(days=1))
 
         if user_role == UserRole.LECTURER:
             query = query.where(AttendanceSession.lecturer_id == user_id)
+        elif user_role == UserRole.STUDENT:
+            courses = active_registrations().with_only_columns(CourseRegistration.course_id).where(
+                CourseRegistration.student_id == user_id
+            )
+            query = query.where(AttendanceSession.course_id.in_(courses))
         elif user_role == UserRole.DEPARTMENT:
             if user_department_id:
                 from app.models.course import Course
@@ -63,18 +78,18 @@ class AttendanceRepository(BaseRepository[AttendanceSession]):
         result = await self.db.execute(query)
         return list(result.scalars().all()), total
 
-    async def get_session_by_id(self, session_id: uuid.UUID) -> Optional[AttendanceSession]:
-        result = await self.db.execute(
-            select(AttendanceSession).where(AttendanceSession.id == session_id)
-        )
+    async def get_session_by_id(self, session_id: uuid.UUID, *, lock=False) -> Optional[AttendanceSession]:
+        query = select(AttendanceSession).where(AttendanceSession.id == session_id)
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        result = await self.db.execute(query)
         return result.scalar_one_or_none()
 
     async def get_live_sessions_for_student(self, student_id: uuid.UUID) -> List[AttendanceSession]:
-        from app.models.registration import CourseRegistration
 
         # Get student's courses
         courses_result = await self.db.execute(
-            select(CourseRegistration.course_id).where(
+            active_registrations().with_only_columns(CourseRegistration.course_id).where(
                 CourseRegistration.student_id == student_id
             )
         )
@@ -114,8 +129,8 @@ class AttendanceRepository(BaseRepository[AttendanceSession]):
         self,
         course_id: Optional[uuid.UUID],
         student_id: Optional[uuid.UUID],
-        from_date: Optional[str],
-        to_date: Optional[str],
+        from_date: Optional[Date],
+        to_date: Optional[Date],
         user_role: UserRole,
         user_id: uuid.UUID,
         skip: int = 0,
@@ -130,10 +145,12 @@ class AttendanceRepository(BaseRepository[AttendanceSession]):
             query = query.where(AttendanceRecord.student_id == student_id)
 
         if from_date:
-            query = query.where(AttendanceRecord.recorded_at >= from_date)
+            start = datetime.combine(from_date, datetime.min.time(), tzinfo=timezone.utc)
+            query = query.where(AttendanceRecord.recorded_at >= start)
 
         if to_date:
-            query = query.where(AttendanceRecord.recorded_at <= to_date)
+            end = datetime.combine(to_date, datetime.min.time(), tzinfo=timezone.utc) + timedelta(days=1)
+            query = query.where(AttendanceRecord.recorded_at < end)
 
         if user_role == UserRole.LECTURER:
             from app.models.course import Course

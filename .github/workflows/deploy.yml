@@ -109,6 +109,10 @@ jobs:
       SECRET_KEY: ${{ secrets.SECRET_KEY }}
       JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
       JWT_ALGORITHM: HS256
+      JAAS_APP_ID: ${{ secrets.JAAS_APP_ID || secrets.JITSI_APP_ID }}
+      JAAS_API_KEY_ID: ${{ secrets.JAAS_API_KEY_ID }}
+      JAAS_PRIVATE_KEY_BASE64: ${{ secrets.JAAS_PRIVATE_KEY_BASE64 }}
+      JAAS_WEBHOOK_SECRET: ${{ secrets.JAAS_WEBHOOK_SECRET }}
 
       # Database
       POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
@@ -181,6 +185,7 @@ jobs:
           keys = [
               "APP_ENV", "DEBUG", "LOG_LEVEL",
               "SECRET_KEY", "JWT_SECRET_KEY", "JWT_ALGORITHM",
+              "JAAS_APP_ID", "JAAS_API_KEY_ID", "JAAS_PRIVATE_KEY_BASE64", "JAAS_WEBHOOK_SECRET",
               "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB",
               "POSTGRES_HOST", "POSTGRES_PORT", "DATABASE_URL",
               "REDIS_PASSWORD", "REDIS_URL",

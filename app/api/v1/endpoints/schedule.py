@@ -18,6 +18,11 @@ from app.services.schedule_item_service import ScheduleItemService
 
 router = APIRouter()
 
+# Only use on reads scoped to the current lecturer in ScheduleItemRepository.
+read_schedule = require_permission(
+    "schedule.view", lecturer_alternatives=("timetable.view", "attendance.record")
+)
+
 
 @router.get("", response_model=ScheduleItemListResponse)
 async def list_schedule_items(
@@ -29,10 +34,10 @@ async def list_schedule_items(
     status: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=100),
-    current_user: User = Depends(require_permission("schedule.view")),
+    current_user: User = Depends(read_schedule),
     db: AsyncSession = Depends(get_db)
 ):
-    """List schedule items"""
+    """List semester slots. Lecturers see only their own assignments."""
     service = ScheduleItemService(db)
     skip = (page - 1) * page_size
     items, counts, total = await service.list_items(
@@ -69,12 +74,12 @@ async def create_schedule_item(
 @router.get("/{item_id}", response_model=ScheduleItemResponse)
 async def get_schedule_item(
     item_id: uuid.UUID,
-    current_user: User = Depends(require_permission("schedule.view")),
+    current_user: User = Depends(read_schedule),
     db: AsyncSession = Depends(get_db)
 ):
     """Get schedule item by ID"""
     service = ScheduleItemService(db)
-    item = await service.get_item(item_id)
+    item = await service.get_item(item_id, current_user)
     if not item:
         raise HTTPException(status_code=404, detail="Schedule item not found")
     return item

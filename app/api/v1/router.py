@@ -92,7 +92,7 @@ api_router.include_router(registrations.router, tags=["Registration"])
 api_router.include_router(imports.router, prefix="/imports", tags=["Imports"])
 
 # Attendance
-api_router.include_router(attendance.router, prefix="/attendance", tags=["Attendance"])
+api_router.include_router(attendance.router, prefix="/attendance")
 
 # Assessments
 api_router.include_router(assessments.router, prefix="/assessments", tags=["Assessments"])

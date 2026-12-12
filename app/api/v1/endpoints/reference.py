@@ -7,21 +7,12 @@ from app.models.programme import Programme
 from app.models.semester import Semester
 from app.models.settings import InstitutionSettings
 from app.models.user import User
+from app.utils.constants import PERIODS
 
 router = APIRouter()
 
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
 ALL_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-
-PERIODS = [
-    {
-        "index": i,
-        "start": f"{7 + i:02d}:30",
-        "end": f"{8 + i:02d}:20",
-        "label": f"{7 + i}:30 – {8 + i}:20",
-    }
-    for i in range(12)
-]
 
 _PG_WEEKDAY_SLOTS = [
     {"index": 0, "start": "17:30", "end": "19:30", "label": "17:30 – 19:30"},
