@@ -88,7 +88,7 @@ async def get_all_users(
     name: Optional[str] = Query(None, description="Filter users by name"),
     role: Optional[UserRole] = Query(None, description="Filter users by role"),
     is_active: Optional[bool] = Query(None, description="Filter users by active status"),
-    last_login: Optional[datetime] = Query(None, description="Filter users by last login"),
+    last_login: Optional[datetime] = Query(None, description="Last login at or after this time"),
     phone_number: Optional[str] = Query(None, description="Filter users by phone number"),
     email: Optional[str] = Query(None, description="Filter users by email"),
     current_user: User = Depends(require_permission("users.manage")),
@@ -101,11 +101,11 @@ async def get_all_users(
     if is_active is not None:
         filters["is_active"] = is_active
     if last_login is not None:
-        filters["last_login"] = last_login
+        filters["last_login_at"] = last_login
     if name is not None:
         filters["name"] = name
     if phone_number is not None:
-        filters["phone_number"] = phone_number
+        filters["phone"] = phone_number
     if email is not None:
         filters["email"] = email
 

@@ -40,6 +40,17 @@ class Settings(BaseSettings):
     CELERY_BROKER_URL: str
     CELERY_RESULT_BACKEND: str
 
+    # 8x8 Jitsi as a Service. Keep the original local app ID name as an alias.
+    JAAS_APP_ID: str = ""
+    JITSI_APP_ID: str = ""
+    JAAS_API_KEY_ID: str = ""
+    JAAS_PRIVATE_KEY_BASE64: str = ""
+    JAAS_WEBHOOK_SECRET: str = ""
+
+    @property
+    def jaas_app_id(self) -> str:
+        return self.JAAS_APP_ID or self.JITSI_APP_ID
+
     # JWT
     JWT_SECRET_KEY: str
     JWT_ALGORITHM: str = "HS256"

@@ -1,24 +1,110 @@
 from uuid import UUID
-from typing import Optional
-from pydantic import BaseModel, Field
-from datetime import datetime
+from typing import Optional, Literal, Annotated
+from pydantic import BaseModel, Field, model_validator
+from datetime import datetime, date as Date
+
+
+class JaaSWebhook(BaseModel):
+    appId: str
+    sessionId: str = Field(min_length=1, max_length=128)
+    idempotencyKey: str = Field(min_length=1, max_length=128)
+    eventType: str
+    fqn: str
+    timestamp: int = Field(strict=True, ge=1_000_000_000_000, le=9_999_999_999_999)
+    data: dict = Field(default_factory=dict)
+
+
+class MeetingAccess(BaseModel):
+    app_id: str
+    domain: str
+    room_name: str
+    jwt: str
+    is_host: bool
+
+
+class RosterStudent(BaseModel):
+    student_id: UUID
+    name: str
+    student_number: Optional[str]
+    online: bool
+    first_join: Optional[datetime]
+    late: bool
+    seconds: int
+    qualified: bool
+
+
+class MeetingRoster(BaseModel):
+    students: list[RosterStudent]
+    minimum_attendance_percent: int
+    status: str
+    receiving_events: bool
+
+
+SessionType = Literal["in-person", "virtual", "hybrid"]
+
+
+ClockTime = Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", examples=["09:00"])]
+Radius = Annotated[int, Field(gt=0, description="Maximum metres from the venue for QR check-in. Null disables proximity checks.")]
+VenueCode = Annotated[str, Field(max_length=50)]
 
 
 class AttendanceSessionCreate(BaseModel):
     course_id: UUID
+    schedule_item_id: Optional[UUID] = Field(
+        None, description="Optional. Use the matching id from GET /api/schedule or omit for a standalone lecture."
+    )
+    date: datetime | Date
+    start_time: ClockTime
+    end_time: ClockTime
+    venue_code: Optional[VenueCode] = None
+    proximity_radius_m: Optional[Radius] = None
+    session_type: SessionType = "in-person"
+    minimum_attendance_percent: int = Field(75, ge=1, le=100)
+
+
+class AttendanceSessionUpdate(BaseModel, extra="forbid"):
+    model_config = {"json_schema_extra": {"examples": [{"start_time": "10:00", "end_time": "11:00"}]}}
+
     schedule_item_id: Optional[UUID] = None
-    date: str
-    start_time: str
-    end_time: str
-    venue_code: Optional[str] = None
+    date: datetime | Date | None = None
+    start_time: Optional[ClockTime] = None
+    end_time: Optional[ClockTime] = None
+    venue_code: Optional[VenueCode] = None
+    proximity_radius_m: Optional[Radius] = None
+    session_type: Optional[SessionType] = None
+    minimum_attendance_percent: Optional[int] = Field(None, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def validate_changes(self):
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one session field")
+        for key in self.model_fields_set - {"schedule_item_id", "venue_code", "proximity_radius_m"}:
+            if getattr(self, key) is None:
+                raise ValueError(f"{key} cannot be null")
+        return self
+
+
+class CheckIn(BaseModel, extra="forbid"):
+    model_config = {"json_schema_extra": {"examples": [{"token": "1234abcd", "latitude": 5.6504, "longitude": -0.19}]}}
+
+    token: str = Field(pattern="^[a-fA-F0-9]{8}$", examples=["1234abcd"])
+    latitude: Optional[float] = Field(None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: Optional[float] = Field(None, ge=-180, le=180, allow_inf_nan=False)
+
+
+class QRToken(BaseModel):
+    token: str
+    expires_at: int
+    qr_png_base64: str
+    proximity_radius_m: Optional[int]
 
 
 class AttendanceRecordCreate(BaseModel):
     session_id: Optional[UUID] = None
     course_id: Optional[UUID] = None
-    session_date: Optional[str] = None
+    session_date: Optional[datetime | Date] = None
     student_id: UUID
-    status: str = "Present"
+    status: Literal["Present", "Late", "Absent", "Excused"] = "Present"
     note: Optional[str] = None
 
 
@@ -27,10 +113,13 @@ class AttendanceSessionResponse(BaseModel):
     course_id: UUID
     schedule_item_id: Optional[UUID]
     lecturer_id: UUID
-    date: str
+    session_type: SessionType
+    minimum_attendance_percent: int
+    date: datetime | Date
     start_time: str
     end_time: str
     venue_code: Optional[str]
+    proximity_radius_m: Optional[int]
     status: str
     opened_at: Optional[datetime]
     closed_at: Optional[datetime]

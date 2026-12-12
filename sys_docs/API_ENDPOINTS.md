@@ -1773,13 +1773,13 @@ Override slot request despite clashes.
 
 ## 15. Schedule
 
-Prefix: `/api/v1/schedule`
+Prefix: `/api/schedule`
 
-### GET `/api/v1/schedule`
+### GET `/api/schedule`
 
 List schedule items.
 
-- **Permission:** `schedule.view`
+- **Read access** — `schedule.view`, or `timetable.view` / `attendance.record` for lecturers viewing their own slots. An explicit slot lecturer takes precedence over the course lecturer.
 - **Query Parameters:**
 
 | Param           | Type    | Required |
@@ -1819,7 +1819,7 @@ List schedule items.
 
 ---
 
-### POST `/api/v1/schedule`
+### POST `/api/schedule`
 
 Create manual schedule item.
 
@@ -1845,17 +1845,17 @@ Create manual schedule item.
 
 ---
 
-### GET `/api/v1/schedule/{item_id}`
+### GET `/api/schedule/{item_id}`
 
 Get schedule item by ID.
 
-- **Permission:** `schedule.view`
+- **Read access** — `schedule.view`, or `timetable.view` / `attendance.record` for lecturers viewing their own slots. An explicit slot lecturer takes precedence over the course lecturer.
 - **Path Parameters:** `item_id` (UUID)
 - **Response** (`ScheduleItemResponse`)
 
 ---
 
-### PATCH `/api/v1/schedule/{item_id}`
+### PATCH `/api/schedule/{item_id}`
 
 Update schedule item.
 
@@ -1866,7 +1866,7 @@ Update schedule item.
 
 ---
 
-### DELETE `/api/v1/schedule/{item_id}`
+### DELETE `/api/schedule/{item_id}`
 
 Delete schedule item.
 
@@ -1876,7 +1876,7 @@ Delete schedule item.
 
 ---
 
-### POST `/api/v1/schedule/publish`
+### POST `/api/schedule/publish`
 
 Publish pending schedule items.
 
@@ -1892,7 +1892,7 @@ Publish pending schedule items.
 
 ---
 
-### GET `/api/v1/schedule/final`
+### GET `/api/schedule/final`
 
 Get final published timetable.
 
@@ -1908,7 +1908,7 @@ Get final published timetable.
 
 ---
 
-### GET `/api/v1/schedule/final/export`
+### GET `/api/schedule/final/export`
 
 Export final timetable as CSV.
 
@@ -2858,9 +2858,12 @@ Get import row details.
 
 ## 25. Attendance
 
-Prefix: `/api/v1/attendance`
+Prefix: `/api/attendance`
 
-### GET `/api/v1/attendance/sessions`
+See [Embedded virtual lectures](VIRTUAL_LECTURES.md) for setup, the browser component,
+meeting access and live roster endpoints.
+
+### GET `/api/attendance/sessions`
 
 List attendance sessions.
 
@@ -2893,6 +2896,8 @@ List attendance sessions.
 | `start_time`       | string    |
 | `end_time`         | string    |
 | `venue_code`       | string?   |
+| `session_type` | string |
+| `minimum_attendance_percent` | int |
 | `status`           | string    |
 | `opened_at`        | datetime? |
 | `closed_at`        | datetime? |
@@ -2905,7 +2910,7 @@ List attendance sessions.
 
 ---
 
-### POST `/api/v1/attendance/sessions`
+### POST `/api/attendance/sessions`
 
 Create attendance session.
 
@@ -2920,15 +2925,22 @@ Create attendance session.
 | `start_time`       | string  | Yes      |
 | `end_time`         | string  | Yes      |
 | `venue_code`       | string? | No       |
+| `session_type` | in-person (default), virtual or hybrid | No |
+| `minimum_attendance_percent` | integer 1–100 (default 75) | No |
+| `proximity_radius_m` | Positive integer in metres for physical or hybrid QR attendance. Requires a venue with coordinates. | No |
 
 - **Response** (`AttendanceSessionResponse`)
 - **Status:** 201 Created
 
 ---
 
-### POST `/api/v1/attendance/sessions/{session_id}/open`
+### PATCH `/api/attendance/sessions/{session_id}`
 
-Open attendance session for QR check-in.
+The owning lecturer may change the date, times, schedule item, venue, session type, attendance threshold and proximity radius before opening. Send only changed fields. Use null to clear the schedule item, venue or radius. Course and lecturer stay fixed. Returns the updated session or 409 if already opened.
+
+### POST `/api/attendance/sessions/{session_id}/open`
+
+Open the session. Virtual sessions disable QR check-in. Hybrid sessions allow both methods.
 
 - **Permission:** `attendance.record`
 - **Path Parameters:** `session_id` (UUID)
@@ -2936,9 +2948,23 @@ Open attendance session for QR check-in.
 
 ---
 
-### GET `/api/v1/attendance/sessions/{session_id}/qr`
+### POST `/api/attendance/sessions/{session_id}/meeting`
 
-Get QR token for check-in.
+Issues a room-scoped JaaS JWT for the lecturer or a registered student in a live session.
+
+### GET `/api/attendance/sessions/{session_id}/meeting/roster`
+
+Returns the lecturer's read-only roster reconstructed from signed meeting events.
+
+### POST `/api/attendance/webhooks/jaas`
+
+8x8 calls this endpoint with a signed raw event body. See [JaaS setup](VIRTUAL_LECTURES.md) for verification and automatic closure rules.
+
+---
+
+### GET `/api/attendance/sessions/{session_id}/qr`
+
+The owning lecturer gets a rotating code, expiry in Unix seconds, Base64 PNG and optional proximity radius.
 
 - **Permission:** `attendance.record`
 - **Path Parameters:** `session_id` (UUID)
@@ -2946,17 +2972,13 @@ Get QR token for check-in.
 
 ---
 
-### POST `/api/v1/attendance/check-in`
+### POST `/api/attendance/check-in`
 
-Student QR check-in.
-
-- **Permission:** Authenticated user
-- **Query Parameters:** `token` (string, required)
-- **Response:** Check-in confirmation
+An enrolled student submits JSON with `token` and, for proximity sessions, numeric `latitude` and `longitude`. Older clients may send just a token query parameter for sessions without proximity. The server checks the current and previous 30-second windows. Repeated scans preserve the first record. The response contains `status` and `session_id`.
 
 ---
 
-### POST `/api/v1/attendance/sessions/{session_id}/close`
+### POST `/api/attendance/sessions/{session_id}/close`
 
 Close attendance session.
 
@@ -2966,7 +2988,7 @@ Close attendance session.
 
 ---
 
-### POST `/api/v1/attendance/records`
+### POST `/api/attendance/records`
 
 Create manual attendance record.
 
@@ -2999,7 +3021,7 @@ Create manual attendance record.
 
 ---
 
-### POST `/api/v1/attendance/records/bulk`
+### POST `/api/attendance/records/bulk`
 
 Bulk create attendance records.
 
@@ -3010,7 +3032,7 @@ Bulk create attendance records.
 
 ---
 
-### GET `/api/v1/attendance/records`
+### GET `/api/attendance/records`
 
 List attendance records.
 
@@ -3028,7 +3050,7 @@ List attendance records.
 
 ---
 
-### PATCH `/api/v1/attendance/records/{record_id}`
+### PATCH `/api/attendance/records/{record_id}`
 
 Update an attendance record.
 
@@ -3045,7 +3067,7 @@ Update an attendance record.
 
 ---
 
-### GET `/api/v1/attendance/export`
+### GET `/api/attendance/export`
 
 Export attendance records as CSV.
 

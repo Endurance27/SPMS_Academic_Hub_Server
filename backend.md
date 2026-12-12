@@ -1,6 +1,8 @@
-# SPMS Academic Hub — Backend Build Brief (for the implementing agent)
+# SPMS Academic Hub — Backend brief and frontend integration
 
-Written for: the agent who will build the backend for this React frontend.
+**Integrating attendance?** Start with [section 6.13](#613-attendance). It documents the implemented API, including React meeting integration, QR check-in, location checks and saved results. Use its paths, field names and response shapes in place of the proposed conventions in section 3.
+
+The remaining sections describe the original build brief. Confirm other modules against the running server's `/api/docs` before implementation.
 
 ## Context
 
@@ -44,8 +46,7 @@ heavily relational (departments → programmes → courses → cohorts → reque
    via account generation, invitations, bulk CSV imports and self-registration.
 7. **Assessment scheduling.** Lecturers and departments submit tests and exams, central admin
    schedules them, reviewers approve or return them, students see the published schedule.
-8. **Attendance.** Lecturers run class sessions and record attendance (manual or QR); students see
-   their history; admins monitor live, completed and missed sessions.
+8. **Attendance.** Lecturers manage in-person, virtual and hybrid classes. Students check in or join online and view their own results.
 9. **Course registration and rosters.** Students register for courses; lecturers see and upload rosters.
 10. **Graduation data.** Departments upload graduand lists; central admin validates or returns them.
 11. **Oversight.** Notifications, dashboards with real metrics, reports, CSV exports, audit trail,
@@ -204,9 +205,7 @@ AssessmentInvigilator: `{ assessmentId, userId, role: "chief" | "assistant" }`.
 
 ### 5.13 Attendance
 
-- AttendanceSession: `{ id, courseId, scheduleItemId?, lecturerId, date, startTime, endTime, venueCode?, status: "scheduled" | "live" | "completed" | "missed", openedAt?, closedAt?, qrSecret (never returned), qrRotationSeconds (30), expectedCount }`
-- AttendanceRecord: `{ id, sessionId, courseId, studentId, status: "Present" | "Late" | "Absent" | "Excused", source: "Manual entry" | "QR scan", recordedById, recordedAt, note? }` — unique on (sessionId, studentId); a second write updates the record.
-  Computed: per-session `presentCount`, `lateCount`, `absentCount`, `excusedCount`, `rate = (present + late) / expected`.
+See [the attendance integration guide](#613-attendance) for the session, check-in, live meeting roster and saved record schemas. Use `session.id` for a class, `record.id` for an individual correction and `student_id` to match participants across views.
 
 ### 5.14 CourseRegistration
 
@@ -398,21 +397,328 @@ Also include ScheduleItems with status `conflict`. Sidebar badge = `withDanger`.
 
 ### 6.13 Attendance
 
-| Method | Path                                                 | Who                                                            | Behaviour                                                                                                                                                                                                                                                                        |
-| ------ | ---------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| GET    | `/attendance/sessions?status=live                    | completed                                                      | missed&courseId=&departmentId=&date=`                                                                                                                                                                                                                                            | lecturer (own), department (own dept), super | Each: course, lecturer, venue, time, counts, rate, `lecturerCheckedIn`. `meta.counts` per tab (All, Live, Completed, Missed). |
-| POST   | `/attendance/sessions`                               | lecturer (own course)                                          | `{ courseId, scheduleItemId?, date, startTime, endTime }`; `expectedCount` = enrolled students.                                                                                                                                                                                  |
-| POST   | `/attendance/sessions/:id/open`                      | lecturer                                                       | status live, generate `qrSecret`.                                                                                                                                                                                                                                                |
-| GET    | `/attendance/sessions/:id/qr`                        | lecturer                                                       | `{ token, expiresAt }`; token = HMAC(secret, floor(now/30s)); rotates every 30 s.                                                                                                                                                                                                |
-| POST   | `/attendance/check-in`                               | student                                                        | `{ token }` → validate current or previous window, student enrolled → record Present (Late if after start + 15 min), source "QR scan". Optional geofence using venue lat/long.                                                                                                   |
-| POST   | `/attendance/sessions/:id/close`                     | lecturer                                                       | status completed; every enrolled student without a record → Absent.                                                                                                                                                                                                              |
-| POST   | `/attendance/records`                                | lecturer                                                       | Manual: `{ sessionId? or (courseId, sessionDate), studentId, status }`. Creates the session if needed. Upsert on (session, student). Student must be enrolled in the course. Notify the student: `"{course} attendance recorded"` / `"{status} · {date}"`, page "My attendance". |
-| POST   | `/attendance/records/bulk`                           | lecturer                                                       | `{ sessionId, records: [{ studentId, status }] }` — full register in one call.                                                                                                                                                                                                   |
-| PATCH  | `/attendance/records/:id`                            | lecturer (own), department                                     | change status, `note`.                                                                                                                                                                                                                                                           |
-| GET    | `/attendance/records?courseId=&studentId=&from=&to=` | lecturer (own courses), student (self only), department, super | `stats: { sessions, present, late, absent, excused, rate }`.                                                                                                                                                                                                                     |
-| GET    | `/attendance/export?scope=department                 | institution`                                                   | department, super                                                                                                                                                                                                                                                                | CSV register.                                |
+**Frontend integration guide · React and SPMS API**
 
-Nightly job: scheduled sessions (derived from published schedule items for each teaching day) that were never opened → `missed`; notify department.
+Use this section as the contract for attendance. Examples use fictitious IDs. Replace them with IDs from the API. A **session** is one class meeting. A **record** is one student's saved result for that session. The **virtual roster** shows connection activity while a meeting is in progress.
+
+| Session type | Lecturer controls | Student controls | How attendance is recorded |
+|---|---|---|---|
+| `in-person` | Open, display QR/code, take register, close | Scan or enter code, share location if required | First valid check-in gives Present or Late |
+| `virtual` | Start meeting, monitor participation, end lecture | Join or rejoin with personal credentials | Verified time connected determines Present or Absent at closure |
+| `hybrid` | Both sets of controls for one session | Check in physically or join online | Existing QR and manual records take precedence over virtual results |
+
+#### Connect the API client
+
+- Use `/api/attendance` as the prefix for all relative routes below. Local Swagger is at [http://localhost:8000/api/docs](http://localhost:8000/api/docs). Look under **Attendance**, **Attendance QR** and **Attendance Records**.
+- Send `Authorization: Bearer <SPMS access token>` for the signed-in user. Send JSON when a body is shown. The open, meeting and close actions take **no body**.
+- Keep the snake_case fields shown here at the API boundary. Single actions generally return the object directly. Lists return `{ data, meta }`. Errors use `detail`, either a message or an array of validation issues.
+- Store the session UUID from `session.id`. Use it for every `{id}` below. Course IDs, timetable item IDs, room names and attendance record IDs identify different resources.
+- The examples assume a same-origin API or a development proxy for `/api`. For a separate backend, prepend its origin once and configure CORS for the frontend origin.
+
+#### 1. Find a class or schedule one
+
+Both roles load `GET /sessions?status=live&page=1&page_size=25`. Omit `status` to show all states. Other optional filters are `course_id`, `department_id` and `date=YYYY-MM-DD`. Lecturers see their sessions. Students see sessions for courses where they are registered in the active semester.
+
+| State | Lecturer UI | Student UI |
+|---|---|---|
+| `scheduled` | Edit or start | Show date and time, wait for live status |
+| `live` | Show controls for the session type and End lecture | Show check-in or join controls |
+| `completed` | Show register and counts | Show own saved result |
+| `missed` | Show as read-only | Hide join and check-in |
+
+Use server status to enable controls. A scheduled time alone does not open a session. Refetch the list after mutations and when a waiting student returns to the page. There is no standalone `GET /sessions/{id}` route.
+
+**Lecturer setup** — Use `GET /api/lecturer/courses` for the course picker. For an optional timetable link, load `GET /api/schedule?semester_id={semester_id}` and use the matching item's `id`. The item must be visible to the lecturer and belong to the selected course and active semester. Omit the link or send null for a standalone class.
+
+**Create** — `POST /sessions` with `attendance.record`. Use the assigned lecturer account for virtual and hybrid classes.
+
+```json
+{
+  "course_id": "11111111-1111-4111-8111-111111111111",
+  "schedule_item_id": null,
+  "date": "2027-02-15",
+  "start_time": "10:00",
+  "end_time": "11:00",
+  "session_type": "hybrid",
+  "venue_code": "LAB1",
+  "proximity_radius_m": 50,
+  "minimum_attendance_percent": 75
+}
+```
+
+Use 24-hour `HH:MM` with end later than start. The default type is `in-person`. The virtual threshold is an integer from 1 to 100, default 75. A positive radius requires a venue with valid latitude and longitude. Omit the radius or send null for token-only check-in. Virtual-only sessions must have a null or omitted radius.
+
+**Created session · HTTP 201** — The list's `data[]` entries and the responses to edit, open and close use this same shape.
+
+```json
+{
+  "id": "22222222-2222-4222-8222-222222222222",
+  "course_id": "11111111-1111-4111-8111-111111111111",
+  "schedule_item_id": null,
+  "lecturer_id": "33333333-3333-4333-8333-333333333333",
+  "date": "2027-02-15T00:00:00Z",
+  "start_time": "10:00",
+  "end_time": "11:00",
+  "session_type": "hybrid",
+  "venue_code": "LAB1",
+  "proximity_radius_m": 50,
+  "minimum_attendance_percent": 75,
+  "status": "scheduled",
+  "opened_at": null,
+  "closed_at": null,
+  "expected_count": 1,
+  "present_count": 0,
+  "late_count": 0,
+  "absent_count": 0,
+  "excused_count": 0,
+  "rate": 0
+}
+```
+
+**Edit** — `PATCH /sessions/{id}` accepts only changed fields from the create body except `course_id`. Only the owning lecturer can edit before opening. For example, to switch the sample class to virtual, clear the radius in the same request.
+
+```json
+{
+  "session_type": "virtual",
+  "venue_code": null,
+  "proximity_radius_m": null,
+  "end_time": "11:30"
+}
+```
+
+Omitted fields stay unchanged. Only `schedule_item_id`, `venue_code` and `proximity_radius_m` can be cleared with null. Disable double submission and replace the local session with the HTTP 200 response.
+
+**Start** — The owning lecturer calls `POST /sessions/{id}/open` once. The response sets `status` to `live` and supplies `opened_at`. If using the embedded helper below, its Start lecture button already opens a scheduled meeting.
+
+#### 2. In-person and hybrid check-in
+
+1. The lecturer fetches `GET /sessions/{id}/qr` after opening. Render the PNG and show the eight-character token as a typing alternative. A sample HTTP 200 response follows.
+
+```json
+{
+  "token": "da47b173",
+  "expires_at": 1802685630,
+  "qr_png_base64": "<Base64 PNG omitted>",
+  "proximity_radius_m": 50
+}
+```
+
+2. Set the image source to `"data:image/png;base64," + qr.qr_png_base64`. Refresh at `expires_at * 1000` in browser milliseconds. The code rotates every 30 seconds and the server accepts the current and previous windows. Refresh on tab return and cancel timers on close or unmount.
+3. The enrolled student scans the **token text** or types it. If `session.proximity_radius_m` is set, request the device's current location on check-in, over HTTPS or localhost. Explain permission denial and offer retry or lecturer assistance. The server uses the venue coordinates fixed at opening. Never substitute the venue coordinates for the student's position.
+4. Send `POST /check-in` as the student. For token-only use `{"token":"da47b173"}`. For proximity, use the device readings in the following shape. Leave the deprecated token query parameter empty.
+
+```json
+{
+  "token": "da47b173",
+  "latitude": 5.6504,
+  "longitude": -0.19
+}
+```
+
+**HTTP 200**
+
+```json
+{
+  "status": "Present",
+  "session_id": "22222222-2222-4222-8222-222222222222"
+}
+```
+
+Use the returned `session_id` to update the correct class. A first scan more than 15 minutes after opening gives `Late`. A repeat scan preserves the existing record. GPS is self-reported. Only display success after the server confirms it.
+
+#### 3. Virtual and hybrid meetings
+
+**Recommended React integration** — The backend serves an ES module at `/api/attendance/lecture.js` outside Swagger. The following example assumes the frontend proxies `/api`. Pass a stable `getAccessToken` function that reads the current SPMS token from your auth client. Keep the session prop stable across routine list refreshes to avoid disconnecting the call.
+
+```jsx
+import { useEffect, useRef } from "react";
+
+export function Lecture({ session, userId, getAccessToken }) {
+  const container = useRef(null);
+  const { id, lecturer_id, status } = session;
+
+  useEffect(() => {
+    if (!["scheduled", "live"].includes(status)) return;
+    if (status === "scheduled" && lecturer_id !== userId) return;
+    let cancelled = false;
+    let dispose;
+    const node = container.current;
+
+    async function request(path, body, method = "POST") {
+      const headers = { Authorization: `Bearer ${await getAccessToken()}` };
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      const response = await fetch(path, {
+        method, headers, body: JSON.stringify(body), cache: "no-store"
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        const detail = result.detail;
+        throw new Error(Array.isArray(detail)
+          ? detail.map(issue => issue.msg).join(", ")
+          : detail || `Request failed (${response.status})`);
+      }
+      return result;
+    }
+
+    const moduleUrl = "/api/attendance/lecture.js";
+    import(/* @vite-ignore */ moduleUrl).then(({ mountLecture }) => {
+      if (!cancelled) {
+        dispose = mountLecture(node, { id, lecturer_id, status }, userId, request);
+      }
+    }).catch(() => {
+      if (!cancelled) node.textContent = "Unable to load the lecture. Please retry.";
+    });
+    return () => { cancelled = true; dispose?.(); };
+  }, [id, lecturer_id, status, userId, getAccessToken]);
+
+  return <div ref={container} />;
+}
+```
+
+Mount only for virtual or hybrid sessions. Keep the active call separate from the periodically refreshed list. In particular, when the helper opens a scheduled lecture, keep its original launch props until the user leaves. The helper manages meeting controls, the iframe, host roster polling and teardown. For hybrid sessions render the physical QR controls alongside it. Allow the provider script and iframe from `https://8x8.vc` in the site's content security policy and permit camera and microphone access.
+
+**Custom meeting UI** — If building your own controls, follow the same sequence as the helper.
+
+1. Each participant calls `POST /sessions/{id}/meeting` using their own SPMS login after the session is live. A student response looks like this.
+
+```json
+{
+  "app_id": "vpaas-magic-cookie-example",
+  "domain": "8x8.vc",
+  "room_name": "vpaas-magic-cookie-example/spms-example",
+  "jwt": "<short-lived participant token>",
+  "is_host": false
+}
+```
+
+2. Load `https://{domain}/{app_id}/external_api.js` once. Pass the **entire** returned room name to Jitsi. Use the meeting JWT only for the iframe. Request fresh credentials on each rejoin. The five-minute entry token does not define the lecture duration. Never log, persist or share it.
+
+```js
+const api = new window.JitsiMeetExternalAPI(access.domain, {
+  roomName: access.room_name,
+  jwt: access.jwt,
+  parentNode: videoContainer,
+  width: "100%",
+  height: "100%"
+});
+```
+
+3. Use `videoConferenceJoined` and `videoConferenceLeft` for local UI state. Dispose the iframe on unmount. Leaving allows rejoin while the session stays live. Only the lecturer's explicit End lecture action should call the close endpoint. A browser event or a successful token request cannot award attendance.
+4. The session lecturer fetches `GET /sessions/{id}/meeting/roster` immediately after joining and approximately every 10 seconds. Avoid overlapping requests. Stop on completion or unmount. Students cannot fetch this roster.
+
+```json
+{
+  "status": "live",
+  "minimum_attendance_percent": 75,
+  "receiving_events": true,
+  "students": [
+    {
+      "student_id": "44444444-4444-4444-8444-444444444444",
+      "name": "Sample Student",
+      "student_number": "S001",
+      "online": true,
+      "first_join": "2027-02-15T10:02:00Z",
+      "late": false,
+      "seconds": 480,
+      "qualified": true
+    }
+  ]
+}
+```
+
+| Field | Display rule |
+|---|---|
+| `receiving_events` | True once any verified event has been stored for this session. It cannot confirm that every participant event arrived. |
+| `online`, `first_join` | Connected on at least one device, and earliest verified join. A missing join gives false and null. |
+| `seconds` | Total connected time across reconnects. Overlapping devices count once. |
+| `qualified` | Provisional result against elapsed meeting time. It can change before closure. |
+| `late` | Joined more than 15 minutes after the effective start. This flag alone does not set a virtual record to Late. |
+
+The effective start is the later of session opening and verified room creation, falling back to opening if creation is missing. At 75%, a 60-minute meeting requires 45 connected minutes. Automatic virtual results are Present or Absent. For hybrid sessions a physical attendee may be offline on this roster and still have a valid QR record.
+
+> **If everyone stays offline** — Show “Waiting for verified meeting events” while `receiving_events` is false. If it persists after a real join, alert the lecturer before ending. Closing with no events can mark everyone without a saved record absent. Ask the backend team to verify delivery to `https://<public-api-host>/api/attendance/webhooks/jaas` for `ROOM_CREATED`, `PARTICIPANT_JOINED`, `PARTICIPANT_LEFT` and `ROOM_DESTROYED`. A localhost-only API cannot receive public callbacks directly. The browser must never submit provider webhooks or hold signing secrets.
+
+#### 4. Close, read results and correct the register
+
+The lecturer calls `POST /sessions/{id}/close`. For a custom meeting UI, also end the conference through the host's Jitsi controls. A verified room destruction event can complete a virtual or hybrid session automatically. In hybrid classes this also ends QR check-in. Coordinate both groups before ending the meeting.
+
+Use the returned completed session's counts. Display `rate` as a percentage by multiplying by 100. It is the fraction of expected students marked Present or Late. Refresh records after closure because delayed provider events can correct automatic virtual results. Explicit manual statuses and QR records take precedence.
+
+**History and register** — Use `GET /records?course_id={course_id}&page=1&page_size=100`. Optional filters include `student_id`, `from_date` and `to_date` (inclusive UTC recording dates). Students see their own results. Lecturers see records for their courses. For one session, follow `meta.hasNext` across pages and filter by `record.session_id === session.id` locally. The endpoint has no `session_id` filter. Join `student_id` to `data[].id` from `GET /api/lecturer/students?course_id={course_id}` for names and student numbers.
+
+```json
+{
+  "data": [
+    {
+      "id": "55555555-5555-4555-8555-555555555555",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "course_id": "11111111-1111-4111-8111-111111111111",
+      "student_id": "44444444-4444-4444-8444-444444444444",
+      "status": "Present",
+      "source": "Virtual session",
+      "recorded_at": "2027-02-15T11:00:00Z",
+      "note": null
+    }
+  ],
+  "meta": {
+    "page": 1, "pageSize": 100, "total": 1, "totalPages": 1,
+    "hasNext": false, "hasPrev": false,
+    "stats": { "sessions": 1, "present": 1, "late": 0, "absent": 0, "excused": 0, "rate": 1 }
+  }
+}
+```
+
+List requests use `page_size` (1–100, default 25). Responses use `meta.pageSize`. The session list's `meta.counts` and the record list's `meta.stats` describe the current page. Use `meta.total` for the total number of matching rows.
+
+**Manual register** — The session lecturer can save one or many results with `attendance.record`. Valid statuses are `Present`, `Late`, `Absent` and `Excused`. Rewriting a student's result replaces its status and note. Confirm before overwriting an automatic result.
+
+| Request | Input and result |
+|---|---|
+| `POST /records` | Send one object as below. HTTP 201 returns the saved record directly. For an existing class always supply its session ID. Using only `course_id` and `session_date` creates a separate completed session. |
+| `POST /records/bulk?session_id={id}` | Send a raw JSON array as below. Use each student once. HTTP 200 returns `{"count":1}` for one entry. |
+| `PATCH /records/{record_id}?record_status=Excused&note=Approved` | Requires `attendance.manage`. URL-encode the query values. Returns `{"data":{"id":"…","status":"Excused","note":"Approved"}}`. |
+| `GET /export?scope=department&course_id={course_id}` | Requires `attendance.manage`. Optional `department_id`. Download the authenticated response as a CSV blob named `attendance-register.csv`. |
+
+Single record body
+
+```json
+{
+  "session_id": "22222222-2222-4222-8222-222222222222",
+  "student_id": "44444444-4444-4444-8444-444444444444",
+  "status": "Excused",
+  "note": "Approved"
+}
+```
+
+Bulk body
+
+```json
+[
+  {
+    "student_id": "44444444-4444-4444-8444-444444444444",
+    "status": "Present"
+  }
+]
+```
+
+#### 5. Error handling and acceptance checks
+
+| HTTP | Frontend action |
+|---|---|
+| 400 | Ask the student for a fresh code and check enrollment. |
+| 401 or 403 | Check SPMS authentication, then read `detail`. Handle permission, enrollment and distance errors separately. |
+| 404 | Refresh the selected class or timetable item. Hide meeting controls for physical sessions. |
+| 409 | Refetch the session list. The session may already be open or closed. |
+| 422 | Show field errors or the server message. Check times, venue coordinates, location permission and timetable links. |
+| 503 | Show meeting service unavailable and ask the backend team to verify JaaS configuration. |
+
+Before handoff, test with separate lecturer and enrolled student browser profiles.
+
+- [ ] Create and edit a scheduled class. Confirm editing is disabled once live.
+- [ ] Scan a QR code, repeat it and verify one saved record. Test location denial and an out-of-radius check-in.
+- [ ] Join with individual meeting credentials. Verify online status, increasing seconds, leave and rejoin, and the missing-event warning.
+- [ ] Close a hybrid class. Verify QR and manual results survive virtual finalization and students see only their own history.
+- [ ] Navigate away and confirm timers, camera and microphone are released.
 
 ### 6.14 Course registration, rosters, students and faculty
 
@@ -537,7 +843,7 @@ Checks for a placement, in order:
 - ScheduleItem: pending ↔ conflict (by clash re-check) → published; published → pending on edit.
 - Assessment: Draft → Submitted → Upcoming | Returned; Returned → Submitted; Upcoming → Cancelled; super creates directly as Upcoming.
 - GraduationSubmission: Submitted → Validated | Returned; Returned → Submitted (resubmission).
-- AttendanceSession: scheduled → live → completed; scheduled → missed.
+- Attendance sessions move from scheduled → live → completed. Display missed as read-only when returned by the API.
 - StudentImport: Queued → Processing → Completed | Failed.
 - User: invited → active → disabled → active.
 
@@ -560,7 +866,7 @@ Approved / Upcoming / Published / Validated / Present → `green`; Returned / Ab
 9. **Super admin reviews in Approvals and the Conflict centre.** Approve (creates the class, returns competitors), return with comment, or override with a reason. Departments are notified and re-request returned slots. Departments can withdraw pending ones.
 10. **Departments maintain their timetable.** Add manual class slots, fix conflicts, publish. The final timetable is exported and printed.
 11. **Lecturers and students see their timetables.** Lecturers see assigned classes, courses, rosters; students register for courses before the registration deadline and lecturers upload rosters.
-12. **Teaching runs.** Lecturers open attendance sessions (QR rotating every 30 s, or manual/bulk register), close them; absentees are filled in; missed sessions are flagged; students see their history; admins monitor live/completed/missed.
+12. **Teaching runs.** Lecturers open sessions, monitor QR or virtual participation, record exceptions and close the register. Students view saved results. See [section 6.13](#613-attendance).
 13. **Assessments.** Lecturers/departments submit, reviewers approve or return, super schedules institution-wide ones, invigilators are assigned, students see Upcoming ones on their timetable.
 14. **Graduation.** Departments upload graduand lists before the deadline; super clears and validates or returns.
 15. **Oversight throughout.** Notifications, dashboards, reports, audit trail, CSV exports.
@@ -594,7 +900,7 @@ Load from the frontend fixtures (they are currently never loaded by the UI):
 | `scheduling.submitRequest` (+ live `detectClashes`)                    | `POST /slot-requests/check`, `POST /slot-requests`                                     |
 | `scheduling.approveRequest / returnRequest / withdrawRequest`          | `POST /slot-requests/:id/approve                                                       | return`, `DELETE /slot-requests/:id` |
 | `scheduling.saveScheduleItem / deleteScheduleItem / clearCourseStatus` | `POST                                                                                  | PATCH                                | DELETE /schedule`, `POST /schedule/publish` |
-| `attendance.recordAttendance`                                          | `POST /attendance/records`                                                             |
+| Attendance actions | See [section 6.13](#613-attendance) for the `/api/attendance` routes. |
 | `records.saveRecord("assessments")` / `updateStatus`                   | `POST /assessments`, `/assessments/:id/approve                                         | return`                              |
 | `records.saveRecord("graduation-data")` / `updateStatus`               | `POST /graduation/submissions`, `/validate`, `/return`                                 |
 | `records.saveRecord("course-registrations")`                           | `POST /me/registrations`                                                               |

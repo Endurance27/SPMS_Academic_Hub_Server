@@ -1,10 +1,12 @@
 from uuid import UUID
 from typing import Optional, List, Union
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.utils.constants import PERIODS
 
 # Maps "HH:MM" time strings to 0-based period index (07:30 → 0, 08:30 → 1, ...)
 _TIME_TO_PERIOD: dict[str, int] = {
-    f"{7 + i:02d}:30": i for i in range(12)
+    slot["start"]: slot["index"] for slot in PERIODS
 }
 
 
@@ -41,6 +43,12 @@ class SlotRequestCreate(BaseModel):
                 f"{', '.join(sorted(_TIME_TO_PERIOD.keys()))}"
             )
         raise ValueError("start_period must be an integer index or a time string")
+
+    @model_validator(mode="after")
+    def validate_period_range(self):
+        if self.start_period + self.period_count > len(PERIODS):
+            raise ValueError("Requested periods extend beyond the timetable day")
+        return self
 
 
 class SlotRequestResponse(BaseModel):

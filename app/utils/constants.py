@@ -6,6 +6,17 @@ Based on backend.md section 5.17 and role capabilities
 from enum import Enum
 
 
+PERIODS = [
+    {
+        "index": i,
+        "start": f"{7 + i:02d}:30",
+        "end": f"{8 + i:02d}:20",
+        "label": f"{7 + i}:30 – {8 + i}:20",
+    }
+    for i in range(12)
+]
+
+
 class Permission(str, Enum):
     """All system permissions organized by module"""
 
