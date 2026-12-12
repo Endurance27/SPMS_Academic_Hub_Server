@@ -34,6 +34,9 @@ ENV/
 *~
 .DS_Store
 
+# JaaS private key downloads
+*.pk
+
 # Environment variables
 .env
 .env.local

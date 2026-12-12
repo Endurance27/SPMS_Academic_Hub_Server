@@ -50,7 +50,7 @@ class PermissionChecker:
         return False
 
 
-def require_permission(permission_code: str):
+def require_permission(permission_code: str, *, lecturer_alternatives: tuple[str, ...] = ()):
     """Dependency factory that ensures a user has a specific permission"""
 
     async def permission_dependency(
@@ -70,6 +70,10 @@ def require_permission(permission_code: str):
         # Super admin bypass
         if user.role == UserRole.SUPER:
             return user
+
+        if user.role == UserRole.LECTURER and lecturer_alternatives:
+            if await PermissionChecker.has_any_permission(user, list(lecturer_alternatives)):
+                return user
 
         # Check if user has the given permission
         has_perm = False

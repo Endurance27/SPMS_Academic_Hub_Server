@@ -2,8 +2,8 @@ import enum
 import uuid
 
 
-from sqlalchemy import Column, DateTime, String, ForeignKey, Integer, Text, Boolean, Enum, func
-from sqlalchemy.dialects.postgresql import UUID, JSON
+from sqlalchemy import Column, Float, DateTime, String, ForeignKey, Integer, Text, Enum, func
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
@@ -39,6 +39,13 @@ class AttendanceSession(Base):
     status = Column(Enum(AttendanceStatus, name="attendancesessionstatus"), default=AttendanceStatus.SCHEDULED)
     opened_at = Column(DateTime(timezone=True))
     closed_at = Column(DateTime(timezone=True))
+    session_type = Column(String(16), nullable=False, default="in-person", server_default="in-person")
+    jaas_session_id = Column(String(128))
+    jitsi_room_name = Column(String(64), unique=True)
+    minimum_attendance_percent = Column(Integer, nullable=False, default=75, server_default="75")
+    proximity_radius_m = Column(Integer)
+    venue_latitude = Column(Float)
+    venue_longitude = Column(Float)
     qr_secret = Column(String(100))
     qr_rotation_seconds = Column(Integer, default=30)
     expected_count = Column(Integer, nullable=False)
@@ -63,7 +70,7 @@ class AttendanceRecord(Base):
     course_id = Column(UUID(as_uuid=True), ForeignKey("courses.id"), nullable=False)
     student_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     status = Column(Enum(AttendanceRecordStatus), nullable=False)
-    source = Column(String(50))  # "Manual entry" or "QR scan"
+    source = Column(String(50))
     recorded_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     recorded_at = Column(DateTime(timezone=True), server_default=func.now())
     note = Column(Text)
@@ -76,3 +83,15 @@ class AttendanceRecord(Base):
     course = relationship("Course")
     student = relationship("User", foreign_keys=[student_id])
     recorded_by = relationship("User", foreign_keys=[recorded_by_id])
+
+
+class JaaSEvent(Base):
+    __tablename__ = "jaas_events"
+
+    session_id = Column(UUID(as_uuid=True), ForeignKey("attendance_sessions.id", ondelete="CASCADE"),
+                        primary_key=True)
+    event_id = Column(String(128), primary_key=True)
+    event_type = Column(String(32), nullable=False)
+    occurred_at = Column(DateTime(timezone=True), nullable=False)
+    user_id = Column(UUID(as_uuid=True))
+    participant_jid = Column(String(512))

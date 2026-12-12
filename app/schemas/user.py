@@ -2,9 +2,9 @@ import uuid
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, EmailStr, Field, validator
+from pydantic import BaseModel, EmailStr, Field, model_validator, validator
 
-from app.models.user import UserRole
+from app.models.user import User, UserRole, UserStatus
 
 
 class UserBase(BaseModel):
@@ -67,8 +67,29 @@ class UserResponse(BaseModel):
     two_factor_enabled: bool
     last_login: Optional[datetime]
 
+    @model_validator(mode="before")
+    @classmethod
+    def from_user(cls, value):
+        if not isinstance(value, User):
+            return value
+
+        # The database has one display name. Keep all words after the first together.
+        first, _, last = value.name.strip().partition(" ")
+        return {
+            "id": value.id,
+            "email": value.email,
+            "first_name": first,
+            "last_name": last.lstrip(),
+            "phone_number": value.phone,
+            "role": value.role,
+            "is_active": value.status == UserStatus.ACTIVE,
+            "two_factor_enabled": value.two_factor_enabled,
+            "last_login": value.last_login_at,
+        }
+
     class Config:
         from_attributes = True
+
 
 class UsersListResponse(BaseModel):
     data: List[UserResponse]

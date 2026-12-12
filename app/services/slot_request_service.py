@@ -1,17 +1,22 @@
 import uuid
+from collections import defaultdict
+from dataclasses import asdict
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 
-from sqlalchemy import select, and_, or_
+from fastapi import HTTPException
+from sqlalchemy import select, and_
+from sqlalchemy.orm import joinedload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.slot_request import SlotRequest, SlotRequestStatus
-from app.models.schedule_item import ScheduleItem, ScheduleItemStatus
+from app.models.schedule_item import ScheduleItem, ScheduleItemStatus, ScheduleItemSource
 from app.models.course import Course, course_cohorts
 from app.models.venue import Venue
 from app.models.user import User
 from app.repositories.slot_request_repository import SlotRequestRepository
 from app.utils.clash_detection import ClashDetector, Clash
+from app.utils.constants import PERIODS
 
 
 class SlotRequestService:
@@ -32,7 +37,7 @@ class SlotRequestService:
         free_cells = await self._get_free_cells(semester_id, level)
 
         # Get existing requests
-        other_requests = await self._get_other_requests(semester_id, level, user.department_id)
+        other_requests = await self._get_other_requests(semester_id, level)
 
         # Build free slots response
         slots = []
@@ -54,15 +59,12 @@ class SlotRequestService:
                     if req.status == SlotRequestStatus.PENDING:
                         claim = "pending"
                         pending_count += 1
-                        if req.course_id:
-                            course = await self._get_course(req.course_id)
-                            if course:
-                                pending_course_codes.append(course.code)
+                        pending_course_codes.append(req.course.code)
                     elif req.status == SlotRequestStatus.APPROVED:
                         claim = "approved"
                         approved = {
-                            "course_code": req.course_id,
-                            "department_code": req.department_id
+                            "course_code": req.course.code,
+                            "department_code": req.department.code
                         }
 
             # Get venue capacity
@@ -99,17 +101,19 @@ class SlotRequestService:
         # Get course details
         course = await self._get_course(data["course_id"])
         if not course:
-            raise ValueError("Course not found")
+            raise HTTPException(404, "Course not found")
 
         # Get free cells
         free_cells = await self._get_free_cells(data["semester_id"], data["level"])
         free_cell_keys = {f"{c['day']}|{c['period']}|{c['venue']}" for c in free_cells.values()}
 
         # Get other requests
-        other_requests = await self._get_other_requests(data["semester_id"], data["level"], user.department_id)
+        other_requests = await self._get_other_requests(data["semester_id"], data["level"])
+        course_ids = {course.id} | {req.course_id for req in other_requests}
+        cohorts = await self._get_course_cohorts(course_ids)
         other_requests_data = []
         for req in other_requests:
-            if req.id != data.get("id"):
+            if str(req.id) != str(data.get("id")):
                 other_requests_data.append({
                     "id": str(req.id),
                     "day": req.day,
@@ -119,7 +123,10 @@ class SlotRequestService:
                     "status": req.status.value,
                     "course_id": str(req.course_id),
                     "department_id": str(req.department_id),
-                    "lecturer_id": str(req.lecturer_id) if req.lecturer_id else None
+                    "course_code": req.course.code,
+                    "department_code": req.department.code,
+                    "course": {"cohorts": cohorts[req.course_id]},
+                    "lecturer_id": str(req.course.lecturer_id) if req.course.lecturer_id else None,
                 })
 
         # Get schedule items
@@ -145,7 +152,7 @@ class SlotRequestService:
             "venue_code": data["venue_code"],
             "start_period": data["start_period"],
             "period_count": data["period_count"],
-            "department_id": str(user.department_id),
+            "department_id": str(course.department_id),
             "lecturer_id": str(course.lecturer_id) if course.lecturer_id else None
         }
 
@@ -153,7 +160,7 @@ class SlotRequestService:
         course_data = {
             "id": str(course.id),
             "code": course.code,
-            "cohorts": await self._get_course_cohorts(course.id),
+            "cohorts": cohorts[course.id],
             "lecturer_id": str(course.lecturer_id) if course.lecturer_id else None,
             "student_count": course.student_count
         }
@@ -178,9 +185,12 @@ class SlotRequestService:
 
     async def create_request(self, data: Dict, user: User) -> Dict:
         """Create slot request"""
+        course = await self._get_course(data["course_id"])
+        if not course:
+            raise HTTPException(404, "Course not found")
         request = SlotRequest(
             course_id=data["course_id"],
-            department_id=user.department_id,
+            department_id=course.department_id,
             requested_by_id=user.id,
             semester_id=data["semester_id"],
             level=data["level"],
@@ -258,7 +268,7 @@ class SlotRequestService:
                 "reviewed_by_id": str(req.reviewed_by_id) if req.reviewed_by_id else None,
                 "reviewed_at": req.reviewed_at.isoformat() if req.reviewed_at else None,
                 "schedule_item_id": str(req.schedule_item_id) if req.schedule_item_id else None,
-                "clashes": clashes,
+                "clashes": [asdict(clash) for clash in clashes],
                 "competing": competing
             })
 
@@ -398,22 +408,20 @@ class SlotRequestService:
         return free_cells
 
     async def _get_other_requests(
-        self,
-        semester_id: uuid.UUID,
-        level: int,
-        department_id: uuid.UUID
+        self, semester_id: uuid.UUID, level: Optional[int]
     ) -> List[SlotRequest]:
-        """Get other pending/approved requests"""
-        result = await self.db.execute(
-            select(SlotRequest).where(
-                and_(
-                    SlotRequest.semester_id == semester_id,
-                    SlotRequest.level == level,
-                    SlotRequest.status.in_([SlotRequestStatus.PENDING, SlotRequestStatus.APPROVED])
-                )
+        """Fetch clash metadata in the same query, without async lazy loading."""
+        query = (
+            select(SlotRequest)
+            .options(joinedload(SlotRequest.course), joinedload(SlotRequest.department))
+            .where(
+                SlotRequest.semester_id == semester_id,
+                SlotRequest.status.in_([SlotRequestStatus.PENDING, SlotRequestStatus.APPROVED]),
             )
         )
-        return list(result.scalars().all())
+        if level is not None:
+            query = query.where(SlotRequest.level == level)
+        return list((await self.db.scalars(query)).all())
 
     async def _get_schedule_items(self, semester_id: uuid.UUID) -> List[ScheduleItem]:
         """Get published schedule items"""
@@ -439,17 +447,14 @@ class SlotRequestService:
         )
         return result.scalar_one_or_none()
 
-    async def _get_course_cohorts(self, course_id: uuid.UUID) -> List[Dict]:
-        """Get course cohorts"""
-        result = await self.db.execute(
-            select(course_cohorts).where(course_cohorts.c.course_id == course_id)
+    async def _get_course_cohorts(self, course_ids: set[uuid.UUID]) -> dict[uuid.UUID, list[dict]]:
+        rows = await self.db.execute(
+            select(course_cohorts).where(course_cohorts.c.course_id.in_(course_ids))
         )
-        cohorts = result.all()
-
-        return [
-            {"programme_id": str(c.programme_id), "level": c.level}
-            for c in cohorts
-        ]
+        cohorts = defaultdict(list)
+        for row in rows:
+            cohorts[row.course_id].append({"programme_id": str(row.programme_id), "level": row.level})
+        return cohorts
 
     async def _get_schedule_item(self, item_id: uuid.UUID) -> Optional[ScheduleItem]:
         result = await self.db.execute(
@@ -462,7 +467,6 @@ class SlotRequestService:
         course = await self._get_course(request.course_id)
 
         # Calculate start and end times
-        from app.utils.constants import WEEKDAYS, PERIODS
         start_period = request.start_period
         end_period = request.start_period + request.period_count - 1
 
@@ -483,7 +487,7 @@ class SlotRequestService:
             lecturer_id=course.lecturer_id if course else None,
             mode=course.mode if course else "in-person",
             status=ScheduleItemStatus.PUBLISHED,
-            source="request"
+            source=ScheduleItemSource.REQUEST
         )
 
         self.db.add(item)
@@ -504,7 +508,7 @@ class SlotRequestService:
                     SlotRequest.venue_code == approved_request.venue_code,
                     SlotRequest.status == SlotRequestStatus.PENDING,
                     SlotRequest.id != approved_request.id,
-                    or_(
+                    and_(
                         SlotRequest.start_period < approved_request.start_period + approved_request.period_count,
                         approved_request.start_period < SlotRequest.start_period + SlotRequest.period_count
                     )
@@ -538,7 +542,7 @@ class SlotRequestService:
                     SlotRequest.venue_code == request.venue_code,
                     SlotRequest.status == SlotRequestStatus.PENDING,
                     SlotRequest.id != request.id,
-                    or_(
+                    and_(
                         SlotRequest.start_period < request.start_period + request.period_count,
                         request.start_period < SlotRequest.start_period + SlotRequest.period_count
                     )

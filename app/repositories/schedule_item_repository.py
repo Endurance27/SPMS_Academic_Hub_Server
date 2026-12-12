@@ -4,14 +4,33 @@ from typing import Optional, List
 from sqlalchemy import select, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.schedule_item import ScheduleItem, ScheduleItemStatus
-from app.models.user import UserRole
+from app.models.course import Course
+from app.models.schedule_item import ScheduleItem, ScheduleItemStatus, schedule_item_groups
+from app.models.user import User, UserRole
 from app.repositories.base import BaseRepository
 
 
 class ScheduleItemRepository(BaseRepository[ScheduleItem]):
     def __init__(self, db: AsyncSession):
         super().__init__(ScheduleItem, db)
+
+    @staticmethod
+    def visible_items(user: User):
+        query = select(ScheduleItem)
+        if user.role == UserRole.LECTURER:
+            # An explicit slot assignment takes precedence over the course default.
+            query = query.where(
+                (ScheduleItem.lecturer_id == user.id)
+                | (ScheduleItem.lecturer_id.is_(None)
+                   & ScheduleItem.course.has(Course.lecturer_id == user.id))
+            )
+        elif user.role == UserRole.DEPARTMENT:
+            query = query.where(ScheduleItem.department_id == user.department_id)
+        return query
+
+    async def get_visible(self, item_id: uuid.UUID, user: User) -> Optional[ScheduleItem]:
+        query = self.visible_items(user).where(ScheduleItem.id == item_id)
+        return (await self.db.execute(query)).scalar_one_or_none()
 
     async def list_filtered(
         self,
@@ -21,15 +40,11 @@ class ScheduleItemRepository(BaseRepository[ScheduleItem]):
         venue_type: Optional[str],
         search: Optional[str],
         status: Optional[str],
-        user_role: UserRole,
-        user_department_id: Optional[uuid.UUID],
+        user: User,
         skip: int = 0,
         limit: int = 25,
     ) -> tuple[list[ScheduleItem], int]:
-        from sqlalchemy.orm import selectinload
-        from app.models.course import Course
-
-        query = select(ScheduleItem).where(ScheduleItem.semester_id == semester_id)
+        query = self.visible_items(user).where(ScheduleItem.semester_id == semester_id)
 
         if status:
             try:
@@ -42,10 +57,9 @@ class ScheduleItemRepository(BaseRepository[ScheduleItem]):
             query = query.where(ScheduleItem.department_id == department_id)
 
         if level:
-            query = query.where(ScheduleItem.level == level)
-
-        if user_role == UserRole.DEPARTMENT:
-            query = query.where(ScheduleItem.department_id == user_department_id)
+            query = query.where(ScheduleItem.id.in_(
+                select(schedule_item_groups.c.schedule_item_id).where(schedule_item_groups.c.level == level)
+            ))
 
         if search:
             query = query.join(Course, ScheduleItem.course_id == Course.id).where(
@@ -57,7 +71,7 @@ class ScheduleItemRepository(BaseRepository[ScheduleItem]):
         )
         total = count_result.scalar_one()
 
-        query = query.order_by(ScheduleItem.day, ScheduleItem.start_period)
+        query = query.order_by(ScheduleItem.day, ScheduleItem.start_period, ScheduleItem.id)
         query = query.offset(skip).limit(limit)
 
         result = await self.db.execute(query)

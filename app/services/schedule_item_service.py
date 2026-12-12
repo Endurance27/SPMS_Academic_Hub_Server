@@ -38,8 +38,7 @@ class ScheduleItemService:
             venue_type=venue_type,
             search=search,
             status=status,
-            user_role=user.role,
-            user_department_id=user.department_id,
+            user=user,
             skip=skip,
             limit=limit,
         )
@@ -103,9 +102,9 @@ class ScheduleItemService:
 
         return await self._item_to_dict(item)
 
-    async def get_item(self, item_id: uuid.UUID) -> Optional[Dict]:
+    async def get_item(self, item_id: uuid.UUID, user: User) -> Optional[Dict]:
         """Get schedule item by ID"""
-        item = await self.repo.get_by_id(item_id)
+        item = await self.repo.get_visible(item_id, user)
         if not item:
             return None
         return await self._item_to_dict(item)
@@ -257,7 +256,7 @@ class ScheduleItemService:
             "room": venue.code if venue else item.venue_code,
             "lecturer_id": str(item.lecturer_id) if item.lecturer_id else None,
             "lecturer": lecturer.name if lecturer else "Lecturer to be assigned",
-            "mode": item.mode,
+            "mode": item.mode or course.mode or "in-person",
             "status": item.status.value,
             "source": item.source.value
         }
