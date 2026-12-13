@@ -1,4 +1,5 @@
 import uuid
+from collections import Counter
 import base64
 from io import BytesIO
 from math import radians, sin, cos, asin, sqrt
@@ -291,6 +292,69 @@ class AttendanceService:
         } for student in students]
         return {"students": roster, "minimum_attendance_percent": session.minimum_attendance_percent,
                 "status": session.status.value, "receiving_events": bool(events)}
+
+    async def session_report(self, session_id, user):
+        session = await self.repo.get_session_by_id(session_id)
+        if not session:
+            raise HTTPException(404, "Session not found")
+        if session.lecturer_id != user.id:
+            raise HTTPException(403, "Only the session lecturer can view this report")
+        if session.status != AttendanceStatus.COMPLETED:
+            raise HTTPException(409, "Report available after session completion")
+
+        records = {r.student_id: r for r in await self.repo.get_records_by_session(session.id)}
+        counts = Counter(r.status for r in records.values())
+        start, end = session.opened_at, session.closed_at
+        events, history, durations, qualified = [], {}, {}, set()
+        virtual = bool(session.jitsi_room_name and start and end)
+        if virtual:
+            events = await jitsi.events_for(self.db, session)
+            start, durations, _, _, qualified = jitsi.summarize(session, events, end, history=history)
+        # A manually created register can have no measured class times.
+        elapsed = max(0.0, (end - start).total_seconds()) if start and end else None
+
+        # Include verified student joiners who dropped before finalization, without
+        # fabricating a saved result or counting the host as a student.
+        students = await self.db.execute(
+            select(User.id, User.name, User.student_number).where(
+                User.id.in_(records.keys()) |
+                (User.id.in_(history.keys()) & (User.role == UserRole.STUDENT))
+            ).order_by(User.name, User.id)
+        )
+        rows = []
+        for student in students:
+            uid = student.id
+            record = records.get(uid)
+            intervals = history.get(uid, [])
+            seconds = durations.get(uid, timedelta()).total_seconds()
+            rows.append({
+                "student_id": uid, "name": student.name, "student_number": student.student_number,
+                "record_id": record.id if record else None,
+                "attendance_status": record.status.value if record else None,
+                "source": record.source if record else None,
+                "recorded_at": record.recorded_at if record else None,
+                "note": record.note if record else None,
+                "qr_check_in_at": record.recorded_at if record and record.source == "QR scan" else None,
+                "first_join": intervals[0]["joined_at"] if intervals else None,
+                "last_leave": max((i["left_at"] for i in intervals if i["left_at"]), default=None),
+                "join_count": len(intervals), "participation_history": intervals,
+                "total_duration_seconds": seconds,
+                "attendance_percentage": round(100 * seconds / elapsed, 2) if virtual and elapsed else None,
+                "qualified": uid in qualified if virtual else None,
+            })
+        return {
+            "session_id": session.id, "course_id": session.course_id,
+            "session_type": session.session_type, "status": session.status.value,
+            "opened_at": session.opened_at, "started_at": start, "closed_at": end,
+            "minimum_attendance_percent": session.minimum_attendance_percent,
+            "total_duration_seconds": elapsed, "receiving_events": bool(events),
+            "expected_count": session.expected_count,
+            "present_count": counts[AttendanceRecordStatus.PRESENT],
+            "late_count": counts[AttendanceRecordStatus.LATE],
+            "absent_count": counts[AttendanceRecordStatus.ABSENT],
+            "excused_count": counts[AttendanceRecordStatus.EXCUSED],
+            "students": rows,
+        }
 
     async def process_webhook(self, event):
         if event.eventType not in jitsi.EVENT_TYPES or event.data.get("isBreakout") is True:

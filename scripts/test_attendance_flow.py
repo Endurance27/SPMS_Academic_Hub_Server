@@ -356,6 +356,8 @@ async def scenario(client, ids, course, password):
     await call("present", "GET", path + "/meeting/roster", 403)
     await call("other", "GET", path + "/meeting/roster", 403)
     await call("other", "POST", path + "/close", 403)
+    await call("owner", "GET", path + "/report", 409)
+    await call("owner", "GET", f"/sessions/{uuid4()}/report", 404)
     print("PASS session creation, discovery, registration and permissions")
 
     rooms = set()
@@ -478,6 +480,26 @@ async def scenario(client, ids, course, password):
     await call("admin", "PATCH", patch_path)
     await send(event("PARTICIPANT_LEFT", 3600, "owner"))
     assert (await call("short", "GET", "/records"))["data"][0]["status"] == "Excused"
+    for who in ("present", "other", "admin"):
+        await call(who, "GET", path + "/report", 403)
+    report = await call("owner", "GET", path + "/report")
+    assert report["total_duration_seconds"] == 3600 and report["session_id"] == str(session_id)
+    assert [report[k + "_count"] for k in ("present", "late", "absent", "excused")] == [1, 0, 1, 1]
+    by_name = {s["name"]: s for s in report["students"]}
+    assert set(by_name) == {"present", "short", "absent"}
+    attendee = by_name["present"]
+    assert attendee["attendance_percentage"] == 75 and attendee["total_duration_seconds"] == 2700
+    assert attendee["qualified"] and attendee["attendance_status"] == "Present"
+    assert attendee["join_count"] == 3 and attendee["qr_check_in_at"] is None
+    intervals = attendee["participation_history"]
+    assert [i["duration_seconds"] for i in intervals] == [900, 1200, 900]
+    assert datetime.fromisoformat(attendee["first_join"]) == start
+    assert datetime.fromisoformat(attendee["last_leave"]) == start + timedelta(seconds=1800)
+    assert intervals[-1]["left_at"] is None
+    assert by_name["absent"]["participation_history"] == [] and by_name["absent"]["first_join"] is None
+    assert by_name["short"]["attendance_status"] == "Excused" and not by_name["short"]["qualified"]
+    assert by_name["short"]["attendance_percentage"] == 74.97
+    print("PASS completed report, permissions, concurrent devices, missing leave and saved override")
     print("PASS report visibility, CSV export and manual correction after late callbacks")
 
     for mode in ("hybrid", "in-person"):
@@ -500,6 +522,13 @@ async def scenario(client, ids, course, password):
         )
         result = await call("owner", "POST", path + "/close")
         assert [result[k + "_count"] for k in ("present", "absent", "excused")] == [1, 1, 1]
+        report = await call("owner", "GET", path + "/report")
+        by_name = {s["name"]: s for s in report["students"]}
+        assert by_name["present"]["qr_check_in_at"] == by_name["present"]["recorded_at"] is not None
+        assert by_name["present"]["join_count"] == 0 and by_name["present"]["attendance_status"] == "Present"
+        assert by_name["short"]["source"] == "Manual entry" and by_name["short"]["qr_check_in_at"] is None
+        if mode == "in-person":
+            assert by_name["present"]["attendance_percentage"] is None
         await call("present", "POST", check, 400)
     print("PASS hybrid and physical QR, duplicate scans, manual excuses and closed sessions")
 

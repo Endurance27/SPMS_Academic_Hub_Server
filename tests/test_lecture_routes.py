@@ -16,6 +16,9 @@ def test_meeting_is_discoverable_in_swagger():
     assert operation["operationId"] == "join_meeting_api_attendance_sessions__session_id__meeting_post"
     assert "requestBody" not in operation
     assert operation["parameters"][0]["name"] == "session_id"
+    report = paths[base + "/sessions/{session_id}/report"]["get"]
+    assert report["tags"] == ["Attendance"]
+    assert report["responses"]["200"]["content"]["application/json"]["schema"]["$ref"].endswith("/AttendanceSessionReport")
     assert paths[meeting + "/roster"]["get"]["tags"] == ["Attendance"]
     assert paths[base + "/records"]["get"]["tags"] == ["Attendance"]
     assert paths[base + "/records"]["post"]["tags"] == ["Attendance Records"]

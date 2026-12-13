@@ -20,6 +20,7 @@ from app.schemas.attendance import (
     MeetingRoster,
     AttendanceRecordCreate,
     AttendanceSessionResponse,
+    AttendanceSessionReport,
     AttendanceRecordResponse,
     AttendanceSessionListResponse
 )
@@ -145,6 +146,31 @@ async def meeting_roster(
     """Read attendance reconstructed from verified JaaS events."""
     response.headers["Cache-Control"] = "no-store"
     return await AttendanceService(db).roster(session_id, current_user)
+
+
+@router.get(
+    "/sessions/{session_id}/report", tags=SESSIONS,
+    summary="View completed attendance and participation history",
+    response_model=AttendanceSessionReport,
+    responses={
+        403: {"description": "Only the session lecturer may view this report"},
+        404: {"description": "Session not found"},
+        409: {"description": "Session has not completed"},
+    },
+)
+async def session_report(
+    session_id: uuid.UUID,
+    response: Response,
+    current_user: User = Depends(require_permission("attendance.view")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Read saved results, QR check-ins and timestamped virtual connections for one class.
+
+    Use join_count > 0 to select online participants. Concurrent devices count once
+    towards attendance. Missing leave events count through closure and have null left_at.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    return await AttendanceService(db).session_report(session_id, current_user)
 
 
 @router.post("/webhooks/jaas", tags=["JaaS Webhooks"])

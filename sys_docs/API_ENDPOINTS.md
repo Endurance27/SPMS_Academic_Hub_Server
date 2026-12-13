@@ -2956,6 +2956,10 @@ Issues a room-scoped JaaS JWT for the lecturer or a registered student in a live
 
 Returns the lecturer's read-only roster reconstructed from signed meeting events.
 
+### GET `/api/attendance/sessions/{session_id}/report`
+
+The owning lecturer with `attendance.view` can retrieve one completed session's saved attendance, QR timestamps and individual online connection intervals. The full [report example in section 6.13](../backend.md#613-attendance) covers reconnects and percentages. Returns 403 for other users, 404 for an unknown session and 409 before completion.
+
 ### POST `/api/attendance/webhooks/jaas`
 
 8x8 calls this endpoint with a signed raw event body. See [JaaS setup](VIRTUAL_LECTURES.md) for verification and automatic closure rules.
