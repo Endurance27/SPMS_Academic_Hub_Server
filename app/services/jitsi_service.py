@@ -122,11 +122,12 @@ async def events_for(db, session):
     return list(result.scalars())
 
 
-def summarize(session, events, end):
+def summarize(session, events, end, *, history=None):
     """Replay sorted events, counting the union of simultaneous device intervals."""
     created = next((e.occurred_at for e in events if e.event_type == "ROOM_CREATED"), session.opened_at)
     start = max(session.opened_at, created)
-    devices = defaultdict(set)
+    # Keep connection intervals only for reports. Live polling needs just the union.
+    devices = defaultdict(dict)
     since, joined = {}, {}
     durations = defaultdict(timedelta)
     for event in events:
@@ -139,9 +140,18 @@ def summarize(session, events, end):
         if event.event_type == "PARTICIPANT_JOINED":
             joined.setdefault(user, at)
             since.setdefault(user, at)
-            devices[user].add(event.participant_jid)
+            if event.participant_jid in devices[user]:
+                continue
+            interval = None
+            if history is not None:
+                interval = {"joined_at": at, "left_at": None, "duration_seconds": (end - at).total_seconds()}
+                history.setdefault(user, []).append(interval)
+            devices[user][event.participant_jid] = interval
         elif event.participant_jid in devices[user]:
-            devices[user].remove(event.participant_jid)
+            interval = devices[user].pop(event.participant_jid)
+            if interval is not None:
+                interval["left_at"] = at
+                interval["duration_seconds"] = (at - interval["joined_at"]).total_seconds()
             if not devices[user]:
                 durations[user] += at - since.pop(user)
     for user, at in since.items():

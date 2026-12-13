@@ -151,3 +151,47 @@ class AttendanceRecordResponse(BaseModel):
 class AttendanceSessionListResponse(BaseModel):
     data: list[AttendanceSessionResponse]
     meta: dict
+
+
+class ParticipationInterval(BaseModel):
+    joined_at: datetime
+    left_at: Optional[datetime] = Field(description="Verified leave time, null if counted to session close.")
+    duration_seconds: float
+
+
+class StudentAttendanceReport(BaseModel):
+    student_id: UUID
+    name: str
+    student_number: Optional[str]
+    record_id: Optional[UUID]
+    attendance_status: Optional[Literal["Present", "Late", "Absent", "Excused"]]
+    source: Optional[str]
+    recorded_at: Optional[datetime]
+    note: Optional[str]
+    qr_check_in_at: Optional[datetime]
+    first_join: Optional[datetime]
+    last_leave: Optional[datetime]
+    join_count: int
+    total_duration_seconds: float = Field(description="Online seconds with overlapping connections counted once.")
+    attendance_percentage: Optional[float]
+    qualified: Optional[bool] = Field(description="Virtual threshold result, independent of the saved status.")
+    participation_history: list[ParticipationInterval]
+
+
+class AttendanceSessionReport(BaseModel):
+    session_id: UUID
+    course_id: UUID
+    session_type: SessionType
+    status: Literal["completed"]
+    opened_at: Optional[datetime]
+    started_at: Optional[datetime]
+    closed_at: Optional[datetime]
+    minimum_attendance_percent: int
+    total_duration_seconds: Optional[float]
+    receiving_events: bool
+    expected_count: int
+    present_count: int
+    late_count: int
+    absent_count: int
+    excused_count: int
+    students: list[StudentAttendanceReport]
