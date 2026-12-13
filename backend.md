@@ -644,7 +644,59 @@ The lecturer calls `POST /sessions/{id}/close`. For a custom meeting UI, also en
 
 Use the returned completed session's counts. Display `rate` as a percentage by multiplying by 100. It is the fraction of expected students marked Present or Late. Refresh records after closure because delayed provider events can correct automatic virtual results. Explicit manual statuses and QR records take precedence.
 
-**History and register** — Use `GET /records?course_id={course_id}&page=1&page_size=100`. Optional filters include `student_id`, `from_date` and `to_date` (inclusive UTC recording dates). Students see their own results. Lecturers see records for their courses. For one session, follow `meta.hasNext` across pages and filter by `record.session_id === session.id` locally. The endpoint has no `session_id` filter. Join `student_id` to `data[].id` from `GET /api/lecturer/students?course_id={course_id}` for names and student numbers.
+**Completed session report** — The session lecturer calls `GET /api/attendance/sessions/{session_id}/report` with the SPMS bearer token and no body. The API requires `attendance.view`. Show the report button only for completed sessions. Other users receive 403, a missing session returns 404 and an unfinished one returns 409. Use the meeting roster during a live call.
+
+The HTTP 200 response contains the entire register in `students`. To show only students who joined online, use `report.students.filter(student => student.join_count > 0)`. Keep the full list for attendance, including absences, QR check-ins and manual entries.
+
+```json
+{
+  "session_id": "22222222-2222-4222-8222-222222222222",
+  "course_id": "11111111-1111-4111-8111-111111111111",
+  "session_type": "virtual",
+  "status": "completed",
+  "opened_at": "2027-02-15T09:58:00Z",
+  "started_at": "2027-02-15T10:00:00Z",
+  "closed_at": "2027-02-15T11:00:00Z",
+  "total_duration_seconds": 3600,
+  "minimum_attendance_percent": 75,
+  "receiving_events": true,
+  "expected_count": 1,
+  "present_count": 1,
+  "late_count": 0,
+  "absent_count": 0,
+  "excused_count": 0,
+  "students": [
+    {
+      "student_id": "44444444-4444-4444-8444-444444444444",
+      "name": "Sample Student",
+      "student_number": "S001",
+      "record_id": "55555555-5555-4555-8555-555555555555",
+      "attendance_status": "Present",
+      "source": "Virtual session",
+      "recorded_at": "2027-02-15T11:00:00Z",
+      "note": null,
+      "qr_check_in_at": null,
+      "first_join": "2027-02-15T10:00:00Z",
+      "last_leave": "2027-02-15T11:00:00Z",
+      "join_count": 2,
+      "total_duration_seconds": 3300,
+      "attendance_percentage": 91.67,
+      "qualified": true,
+      "participation_history": [
+        {"joined_at": "2027-02-15T10:00:00Z", "left_at": "2027-02-15T10:30:00Z", "duration_seconds": 1800},
+        {"joined_at": "2027-02-15T10:35:00Z", "left_at": "2027-02-15T11:00:00Z", "duration_seconds": 1500}
+      ]
+    }
+  ]
+}
+```
+
+- Show `attendance_status` as the saved result. A student who joined but had no record at closure can appear with null status. Display “No saved result”. Counts reflect saved records.
+- Render `participation_history` in order. Each connection counts as a join, including another device. Use the student's `total_duration_seconds` for the combined time because overlapping connections count once. A null `left_at` means the calculation ran through closure without a verified departure. `last_leave` is the latest verified departure, if any.
+- `attendance_percentage` is already on a 0–100 scale, rounded to two decimals. Use `qualified` for the exact online threshold calculation. These virtual metrics do not decide a QR or manual result. In-person sessions have null percentage and qualification.
+- Show `qr_check_in_at` for a saved QR scan and `recorded_at` for the saved register entry. A manual replacement can overwrite the original QR timestamp. A manual-only register may have no measured session duration.
+
+**Cross-session history** — Use `GET /records?course_id={course_id}&page=1&page_size=100`. Optional filters include `student_id`, `from_date` and `to_date` (inclusive UTC recording dates). Students see their own results. Lecturers see records for their courses. Join `student_id` to `data[].id` from `GET /api/lecturer/students?course_id={course_id}` for names and student numbers.
 
 ```json
 {
