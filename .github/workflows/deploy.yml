@@ -15,6 +15,7 @@ on:
         description: Tag you want to release
 
 env:
+  BUILD_IMAGE: ${{ vars.BUILD_IMAGE || 'spms-academic-hub' }}
   BUILD_TAG: ${{ github.event.inputs.version || 'latest' }}
 
 jobs:
@@ -80,22 +81,38 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
     runs-on: ubuntu-latest
 
-    env:
-      GIT_PERSONAL_ACCESS_TOKEN: ${{ secrets.GIT_PERSONAL_ACCESS_TOKEN }}
+    permissions:
+      contents: read
+      packages: write
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve GHCR namespace and validate image
+        shell: bash
+        run: |
+          [[ "$BUILD_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || { echo "Invalid Docker tag"; exit 1; }
+          [[ "$BUILD_IMAGE" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || { echo "Invalid image name"; exit 1; }
+          echo "GIT_USERNAME=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
 
       - name: Build image
         run: make build-image
 
       - name: Push image
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
         run: make build-image-push
 
   deploy:
     name: Deploy to Production Server
     needs: build-and-push
+    permissions:
+      contents: read
+      packages: read
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
     runs-on: ubuntu-latest
 
@@ -163,12 +180,6 @@ jobs:
       # Frontend
       FRONTEND_URL: ${{ vars.FRONTEND_URL }}
 
-      # GitHub Container Registry
-      GIT_PERSONAL_ACCESS_TOKEN: ${{ secrets.GIT_PERSONAL_ACCESS_TOKEN }}
-      GIT_USERNAME: ${{ secrets.GIT_USERNAME || 'username' }}
-      BUILD_IMAGE: ${{ vars.BUILD_IMAGE || 'spms-academic-hub' }}
-      BUILD_TAG: ${{ github.event.inputs.version || 'latest' }}
-
       # Deployment
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
       DEPLOY_USERNAME: ${{ secrets.DEPLOY_USERNAME }}
@@ -182,6 +193,10 @@ jobs:
         run: |
           python3 - <<'PY'
           import os
+          owner = os.environ["GITHUB_REPOSITORY_OWNER"].lower()
+          os.environ["GIT_USERNAME"] = owner
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write(f"GIT_USERNAME={owner}\n")
           keys = [
               "APP_ENV", "DEBUG", "LOG_LEVEL",
               "SECRET_KEY", "JWT_SECRET_KEY", "JWT_ALGORITHM",
@@ -198,7 +213,7 @@ jobs:
               "MAX_LOGIN_ATTEMPTS", "LOCKOUT_DURATION_MINUTES",
               "CORS_ORIGINS", "ALLOWED_HOSTS",
               "FRONTEND_URL",
-              "GIT_USERNAME", "GIT_PERSONAL_ACCESS_TOKEN",
+              "GIT_USERNAME",
               "BUILD_IMAGE", "BUILD_TAG",
           ]
           with open(".env", "w") as handle:
@@ -220,24 +235,25 @@ jobs:
           target: "/home/sbuild/spms-academic-hub"
 
       - name: Deploy to server
-        uses: appleboy/ssh-action@v0.1.4
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
         with:
+          envs: GHCR_USER,GHCR_TOKEN,GIT_USERNAME,BUILD_IMAGE,BUILD_TAG
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USERNAME }}
           password: ${{ secrets.DEPLOY_PASSWORD }}
           script: |
+            set -eu
             cd /home/sbuild/spms-academic-hub
 
-            # Extract credentials from .env
-            export GIT_USERNAME="$(grep -E '^GIT_USERNAME=' .env | cut -d= -f2-)"
-            export GIT_PERSONAL_ACCESS_TOKEN="$(grep -E '^GIT_PERSONAL_ACCESS_TOKEN=' .env | cut -d= -f2-)"
-            export BUILD_IMAGE="$(grep -E '^BUILD_IMAGE=' .env | cut -d= -f2-)"
-            export BUILD_TAG="$(grep -E '^BUILD_TAG=' .env | cut -d= -f2-)"
-
-            # Pull Docker image
+            # Isolate the short-lived login from the server's normal Docker config.
+            DOCKER_CONFIG="$(mktemp -d)"
+            export DOCKER_CONFIG
+            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
             make build-image-pull
-
-            # Start containers
+            unset GHCR_TOKEN
             docker compose -f docker-compose.prod.yml up -d --remove-orphans --pull always
 
             # Wait for containers to start
