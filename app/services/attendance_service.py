@@ -72,7 +72,18 @@ class AttendanceService:
 
         return result, total, counts
 
+    @staticmethod
+    def _authorize_course(course, user):
+        if not course:
+            raise HTTPException(404, "Course not found")
+        if user.role == UserRole.SUPER or (user.role == UserRole.LECTURER and course.lecturer_id == user.id):
+            return
+        if user.role == UserRole.DEPARTMENT and user.department_id == course.department_id:
+            return
+        raise HTTPException(403, "Course outside your teaching assignment")
+
     async def _validate_settings(self, data, course, user):
+        self._authorize_course(course, user)
         if data["start_time"] >= data["end_time"]:
             raise HTTPException(422, "End time must be after start time")
         mode = data.get("session_type", "in-person")
@@ -435,9 +446,15 @@ class AttendanceService:
         await self.db.refresh(record)
         return record
 
-    async def _manual_record(self, session, data, user):
+    async def _manual_record(self, session, data, user, enrolled=None):
+        if data.get("course_id") not in (None, session.course_id) or data.get("session_id") not in (None, session.id):
+            raise HTTPException(422, "Attendance record does not match session")
         record = await self.repo.get_record(session.id, data["student_id"])
         if not record:
+            if enrolled is None:
+                enrolled = await self._get_enrolled_students(session.course_id)
+            if data["student_id"] not in enrolled:
+                raise HTTPException(422, "Student not enrolled in this course")
             record = AttendanceRecord(
                 session_id=session.id, course_id=session.course_id, student_id=data["student_id"]
             )
@@ -453,8 +470,9 @@ class AttendanceService:
         session = await self._owned_session(session_id, user)
         if len({r["student_id"] for r in records}) != len(records):
             raise HTTPException(422, "Duplicate student in attendance list")
+        enrolled = await self._get_enrolled_students(session.course_id)
         for data in records:
-            await self._manual_record(session, data, user)
+            await self._manual_record(session, data, user, enrolled)
         await self.db.commit()
         return {"count": len(records)}
 
@@ -469,30 +487,17 @@ class AttendanceService:
         limit: int = 25,
     ) -> tuple[list, int, Dict]:
         """List attendance records. Returns (items, total, stats)."""
-        records, total = await self.repo.list_records_filtered(
+        return await self.repo.list_records_filtered(
             course_id=course_id,
             student_id=student_id,
             from_date=from_date,
             to_date=to_date,
             user_role=user.role,
             user_id=user.id,
+            user_department_id=user.department_id,
             skip=skip,
             limit=limit,
         )
-
-        stats = {
-            "sessions": len(set(r.session_id for r in records)),
-            "present": sum(1 for r in records if r.status == "Present"),
-            "late": sum(1 for r in records if r.status == "Late"),
-            "absent": sum(1 for r in records if r.status == "Absent"),
-            "excused": sum(1 for r in records if r.status == "Excused"),
-            "rate": 0.0
-        }
-
-        if stats["sessions"] > 0:
-            stats["rate"] = (stats["present"] + stats["late"]) / len(records) if records else 0.0
-
-        return records, total, stats
 
     async def _session_to_dict(self, session: AttendanceSession) -> Dict:
         """Convert session to dict"""
@@ -542,6 +547,7 @@ class AttendanceService:
         """Ensure session exists for manual record"""
         if not data.get("course_id") or not data.get("session_date"):
             raise HTTPException(422, "Provide a session ID or both course ID and session date")
+        self._authorize_course(await self._get_course(data["course_id"]), user)
         session = AttendanceSession(
             course_id=data["course_id"],
             lecturer_id=user.id,

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.attendance import AttendanceSession, AttendanceRecord, AttendanceStatus
 from app.models.user import UserRole
+from app.models.course import Course
 from app.models.registration import CourseRegistration, RegistrationStatus
 from app.models.semester import Semester
 from app.repositories.base import BaseRepository
@@ -57,14 +58,10 @@ class AttendanceRepository(BaseRepository[AttendanceSession]):
                 CourseRegistration.student_id == user_id
             )
             query = query.where(AttendanceSession.course_id.in_(courses))
-        elif user_role == UserRole.DEPARTMENT:
-            if user_department_id:
-                from app.models.course import Course
-                query = query.where(
-                    AttendanceSession.course_id.in_(
-                        select(Course.id).where(Course.department_id == user_department_id)
-                    )
-                )
+        if user_role == UserRole.DEPARTMENT:
+            query = query.where(AttendanceSession.course.has(Course.department_id == user_department_id))
+        if department_id:
+            query = query.where(AttendanceSession.course.has(Course.department_id == department_id))
 
         count_result = await self.db.execute(
             select(func.count()).select_from(query.subquery())
@@ -133,10 +130,11 @@ class AttendanceRepository(BaseRepository[AttendanceSession]):
         to_date: Optional[Date],
         user_role: UserRole,
         user_id: uuid.UUID,
+        user_department_id: Optional[uuid.UUID],
         skip: int = 0,
         limit: int = 25,
-    ) -> tuple[List[AttendanceRecord], int]:
-        query = select(AttendanceRecord)
+    ) -> tuple[List[AttendanceRecord], int, dict]:
+        query = select(AttendanceRecord).join(AttendanceSession)
 
         if course_id:
             query = query.where(AttendanceRecord.course_id == course_id)
@@ -146,28 +144,29 @@ class AttendanceRepository(BaseRepository[AttendanceSession]):
 
         if from_date:
             start = datetime.combine(from_date, datetime.min.time(), tzinfo=timezone.utc)
-            query = query.where(AttendanceRecord.recorded_at >= start)
+            query = query.where(AttendanceSession.date >= start)
 
         if to_date:
             end = datetime.combine(to_date, datetime.min.time(), tzinfo=timezone.utc) + timedelta(days=1)
-            query = query.where(AttendanceRecord.recorded_at < end)
+            query = query.where(AttendanceSession.date < end)
 
         if user_role == UserRole.LECTURER:
-            from app.models.course import Course
-            query = query.where(
-                AttendanceRecord.course_id.in_(
-                    select(Course.id).where(Course.lecturer_id == user_id)
-                )
-            )
+            query = query.where(AttendanceSession.lecturer_id == user_id)
+        elif user_role == UserRole.DEPARTMENT:
+            query = query.where(AttendanceSession.course.has(Course.department_id == user_department_id))
         elif user_role == UserRole.STUDENT:
             query = query.where(AttendanceRecord.student_id == user_id)
 
-        count_result = await self.db.execute(
-            select(func.count()).select_from(query.subquery())
+        rows = query.subquery()
+        counts = await self.db.execute(
+            select(rows.c.status, func.count()).group_by(rows.c.status)
         )
-        total = count_result.scalar() or 0
-
-        query = query.order_by(AttendanceRecord.recorded_at.desc()).offset(skip).limit(limit)
-
+        stats = dict.fromkeys(("present", "late", "absent", "excused"), 0)
+        stats.update({status.value.lower(): n for status, n in counts})
+        total = sum(stats.values())
+        stats["sessions"] = await self.db.scalar(select(func.count(func.distinct(rows.c.session_id))))
+        eligible = total - stats["excused"]
+        stats["rate"] = (stats["present"] + stats["late"]) / eligible if eligible else 0.0
+        query = query.order_by(AttendanceSession.date.desc(), AttendanceRecord.id).offset(skip).limit(limit)
         result = await self.db.execute(query)
-        return list(result.scalars().all()), total
+        return list(result.scalars().all()), total, stats
