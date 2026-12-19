@@ -5,9 +5,6 @@ GREEN  := $(shell tput -Txterm setaf 2)
 YELLOW := $(shell tput -Txterm setaf 3)
 RESET  := $(shell tput -Txterm sgr0)
 
-GIT_USERNAME = legend-crypt
-BUILD_IMAGE = spms-academic-hub
-
 help:
 	@echo "Available commands:"
 	@echo "  make install       - Install production dependencies"
@@ -247,27 +244,27 @@ prod-deploy: prod-build prod-down prod-up migrate seed-permissions ## Full produ
 # ============================================================================
 BUILD_IMAGE ?= spms-academic-hub
 BUILD_TAG ?= latest
-GIT_USERNAME ?= username
+GIT_USERNAME ?= endurance27
+GHCR_USER ?= $(GIT_USERNAME)
+GHCR_IMAGE = ghcr.io/$(GIT_USERNAME)/$(BUILD_IMAGE):$(BUILD_TAG)
+.PHONY: build-image build-image-push build-image-pull ghcr-login
 
 build-image: ## Build Docker image
 	docker build -f docker/Dockerfile -t "$(BUILD_IMAGE):$(BUILD_TAG)" .
 	@echo "${GREEN}Docker image built: $(BUILD_IMAGE):$(BUILD_TAG)${RESET}"
 
-build-image-push: ## Build and push Docker image to GHCR
+ghcr-login:
 	@echo "${YELLOW}Logging into GitHub Container Registry...${RESET}"
-	@echo "$(GIT_PERSONAL_ACCESS_TOKEN)" | docker login ghcr.io -u "$(GIT_USERNAME)" --password-stdin
-	@echo "${YELLOW}Tagging image for GHCR...${RESET}"
-	docker tag "$(BUILD_IMAGE):$(BUILD_TAG)" "ghcr.io/$(GIT_USERNAME)/$(BUILD_IMAGE):$(BUILD_TAG)"
-	@echo "${YELLOW}Pushing image to GHCR...${RESET}"
-	docker push "ghcr.io/$(GIT_USERNAME)/$(BUILD_IMAGE):$(BUILD_TAG)"
-	@echo "${GREEN}Image pushed to GHCR: ghcr.io/$(GIT_USERNAME)/$(BUILD_IMAGE):$(BUILD_TAG)${RESET}"
+	@token="$${GHCR_TOKEN:-$${GIT_PERSONAL_ACCESS_TOKEN:-}}"; \
+		test -n "$$token" || { echo "Missing GHCR_TOKEN or GIT_PERSONAL_ACCESS_TOKEN" >&2; exit 1; }; \
+		printf '%s' "$$token" | docker login ghcr.io -u "$(GHCR_USER)" --password-stdin
 
-build-image-pull: ## Pull Docker image from GHCR
-	@echo "${YELLOW}Logging into GitHub Container Registry...${RESET}"
-	@echo "$(GIT_PERSONAL_ACCESS_TOKEN)" | docker login ghcr.io -u "$(GIT_USERNAME)" --password-stdin
-	@echo "${YELLOW}Pulling image from GHCR...${RESET}"
-	docker pull "ghcr.io/$(GIT_USERNAME)/$(BUILD_IMAGE):$(BUILD_TAG)"
-	@echo "${GREEN}Image pulled from GHCR${RESET}"
+build-image-push: ghcr-login ## Push a previously built image to GHCR
+	docker tag "$(BUILD_IMAGE):$(BUILD_TAG)" "$(GHCR_IMAGE)"
+	docker push "$(GHCR_IMAGE)"
+
+build-image-pull: ghcr-login ## Pull Docker image from GHCR
+	docker pull "$(GHCR_IMAGE)"
 
 prod-migrate: ## Run migrations in production
 	docker compose -f docker-compose.prod.yml exec -T api python scripts/migrate_db.py
