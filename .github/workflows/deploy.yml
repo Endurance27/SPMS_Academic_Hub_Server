@@ -99,13 +99,19 @@ jobs:
           echo "GIT_USERNAME=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
 
       - name: Build image
-        run: make build-image
+        run: |
+          echo "Publishing ghcr.io/$GIT_USERNAME/$BUILD_IMAGE:$BUILD_TAG from $GITHUB_REPOSITORY"
+          make build-image
 
       - name: Push image
         env:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ github.token }}
-        run: make build-image-push
+        run: |
+          if ! make build-image-push; then
+            echo "::error::Failed to publish ghcr.io/$GIT_USERNAME/$BUILD_IMAGE:$BUILD_TAG. If GHCR denied the push, check Package settings > Manage Actions access for $GITHUB_REPOSITORY (Write)."
+            exit 1
+          fi
 
   deploy:
     name: Deploy to Production Server

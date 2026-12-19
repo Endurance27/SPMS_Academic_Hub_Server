@@ -250,7 +250,9 @@ GHCR_IMAGE = ghcr.io/$(GIT_USERNAME)/$(BUILD_IMAGE):$(BUILD_TAG)
 .PHONY: build-image build-image-push build-image-pull ghcr-login
 
 build-image: ## Build Docker image
-	docker build -f docker/Dockerfile -t "$(BUILD_IMAGE):$(BUILD_TAG)" .
+	docker build -f docker/Dockerfile \
+		--label "org.opencontainers.image.source=$${GITHUB_SERVER_URL:-https://github.com}/$${GITHUB_REPOSITORY:-Endurance27/SPMS_Academic_Hub_Server}" \
+		-t "$(BUILD_IMAGE):$(BUILD_TAG)" .
 	@echo "${GREEN}Docker image built: $(BUILD_IMAGE):$(BUILD_TAG)${RESET}"
 
 ghcr-login:
