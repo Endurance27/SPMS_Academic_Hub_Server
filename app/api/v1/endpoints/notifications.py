@@ -59,12 +59,4 @@ async def mark_all_read(
 ):
     """Mark all notifications as read"""
     notification_service = NotificationService(db)
-
-    # Get all user's unread notifications
-    notifications = await notification_service.get_user_notifications(
-        current_user.id, unread_only=True
-    )
-
-    if notifications:
-        notification_ids = [n.id for n in notifications]
-        await notification_service.mark_as_read(notification_ids, current_user.id)
+    await notification_service.mark_as_read(None, current_user.id)

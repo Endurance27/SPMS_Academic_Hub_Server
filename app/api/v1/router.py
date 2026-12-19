@@ -2,6 +2,9 @@ from fastapi import APIRouter
 
 from app.api.v1.endpoints import (
     admin,
+    announcements,
+    grade_cases,
+    register,
     assessments,
     attendance,
     audit,
@@ -12,6 +15,7 @@ from app.api.v1.endpoints import (
     demo,
     departments,
     faculty,
+    exam_printing,
     graduation,
     imports,
     lecturer,
@@ -50,6 +54,9 @@ api_router.include_router(role_templates.router, prefix="/role-templates", tags=
 
 # Notifications
 api_router.include_router(notifications.router)
+api_router.include_router(announcements.router)
+api_router.include_router(grade_cases.router)
+api_router.include_router(register.router)
 
 # Admin
 api_router.include_router(admin.router)
@@ -95,6 +102,7 @@ api_router.include_router(imports.router, prefix="/imports", tags=["Imports"])
 api_router.include_router(attendance.router, prefix="/attendance")
 
 # Assessments
+api_router.include_router(exam_printing.router)
 api_router.include_router(assessments.router, prefix="/assessments", tags=["Assessments"])
 
 # Graduation

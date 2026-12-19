@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_db
 from app.core.permissions import require_permission
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.models.attendance import AttendanceRecordStatus
 from app.schemas.attendance import (
     AttendanceSessionCreate,
@@ -289,6 +289,16 @@ async def update_record(
     if not record:
         raise HTTPException(status_code=404, detail="Attendance record not found")
 
+    from app.models.attendance import AttendanceSession
+    from app.models.course import Course
+    session = await db.get(AttendanceSession, record.session_id)
+    if current_user.role == UserRole.DEPARTMENT:
+        course = await db.get(Course, session.course_id)
+        if course.department_id != current_user.department_id:
+            raise HTTPException(403, "Outside your department")
+    elif current_user.role != UserRole.SUPER and session.lecturer_id != current_user.id:
+        raise HTTPException(403, "Outside your sessions")
+
     if record_status is not None:
         record.status = record_status
         record.source = "Manual entry"
@@ -326,7 +336,13 @@ async def export_attendance(
             selectinload(AttendanceRecord.session).selectinload(AttendanceSession.course),
         )
     )
-    if scope == "department" and current_user.department_id:
+    if current_user.role == UserRole.LECTURER:
+        query = query.where(AttendanceSession.lecturer_id == current_user.id)
+    elif current_user.role == UserRole.DEPARTMENT:
+        query = query.where(AttendanceSession.course.has(Course.department_id == current_user.department_id))
+    elif current_user.role != UserRole.SUPER:
+        raise HTTPException(403, "Staff only")
+    if department_id or (scope == "department" and current_user.department_id):
         dept_id = department_id or current_user.department_id
         query = query.where(AttendanceSession.course.has(Course.department_id == dept_id))
     if course_id:
@@ -342,7 +358,7 @@ async def export_attendance(
     for r in records:
         course_code = r.session.course.code if r.session and r.session.course else r.course_id or ""
         student_name = r.student.name if r.student else ""
-        date_str = r.recorded_at.strftime("%Y-%m-%d") if r.recorded_at else ""
+        date_str = r.session.date.strftime("%Y-%m-%d")
         writer.writerow([course_code, student_name, date_str, r.status.value if r.status else "", r.source or ""])
 
     output.seek(0)

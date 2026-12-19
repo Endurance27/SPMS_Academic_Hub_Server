@@ -23,3 +23,5 @@ import app.models.settings
 import app.models.supporting
 import app.models.session
 import app.models.invitation
+import app.models.academic
+import app.models.exam_printing
